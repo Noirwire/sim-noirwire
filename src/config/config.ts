@@ -39,6 +39,14 @@ const commaSeparated = (defaultValue: string) =>
 const questNumber = () =>
   z.string().regex(/^\d*$/, "must be the quest's number on quests.magicblock.app").optional();
 
+const publicKeyText = () =>
+  z
+    .string()
+    .refine((value) => value === "" || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value), {
+      message: "must be a Solana public key in base58",
+    })
+    .optional();
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /** A URL a bearer key may be sent to: https, or http only on this machine. */
@@ -173,6 +181,10 @@ const envSchema = z.object({
   QUEST_GET_STARTED_ID: questNumber(),
   QUEST_THREE_DAYS_ID: questNumber(),
   QUEST_STREAK_ID: questNumber(),
+  /** Optional and independent of the other three: unset, the first deposit quest is off. */
+  QUEST_FIRST_DEPOSIT_ID: questNumber(),
+  /** The public key of the fee service's sponsor, which pays every gasless deposit's fee. The first deposit quest is off without it. */
+  QUEST_DEPOSIT_SPONSOR: publicKeyText(),
 
   STATS_LATENCY_WINDOW: positiveInt(500),
 
@@ -212,20 +224,30 @@ export type Config = z.infer<typeof envSchema>;
 export interface QuestSettings {
   apiKey: string;
   url: string;
-  questIds: { getStarted: string; threeDays: string; streak: string };
+  questIds: { getStarted: string; threeDays: string; streak: string; firstDeposit?: string };
+  /** The gasless sponsor's public key; set exactly when the first deposit quest is on. */
+  depositSponsor?: string;
 }
 
-/** The quest settings, or null unless the key and all three quest ids are set. */
+/**
+ * The quest settings, or null unless the key and all three quest ids are set. The first deposit
+ * quest is carried only when both its id and the sponsor's public key are set, and is never
+ * required.
+ */
 export const questSettings = (config: Config): QuestSettings | null => {
   const apiKey = config.MAGICBLOCK_QUESTS_API_KEY;
   const getStarted = config.QUEST_GET_STARTED_ID;
   const threeDays = config.QUEST_THREE_DAYS_ID;
   const streak = config.QUEST_STREAK_ID;
+  const firstDeposit = config.QUEST_FIRST_DEPOSIT_ID;
+  const sponsor = config.QUEST_DEPOSIT_SPONSOR;
   if (!apiKey || !getStarted || !threeDays || !streak) return null;
+  const depositQuest = firstDeposit && sponsor ? { firstDeposit } : {};
   return {
     apiKey,
     url: config.MAGICBLOCK_QUESTS_URL,
-    questIds: { getStarted, threeDays, streak },
+    questIds: { getStarted, threeDays, streak, ...depositQuest },
+    ...(firstDeposit && sponsor ? { depositSponsor: sponsor } : {}),
   };
 };
 

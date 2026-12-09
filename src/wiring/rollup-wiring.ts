@@ -12,18 +12,27 @@ import { STILL_STARTING, VenueNotReady } from "../engine/venue-not-ready.js";
 import { Admission } from "../gate/admission.js";
 import { InviteList, OpenInvitations } from "../gate/invite-list.js";
 import { SeatLedger } from "../gate/seat-ledger.js";
+import type { DepositWatch } from "../quests/deposit-checker.js";
 import { QuestService } from "../quests/quest-service.js";
 import { hideAddresses } from "../logging/first-line.js";
 import { type PublicDeployment, browserUrlsFor } from "../rollup/public-deployment.js";
 import type { BotSpec } from "../rollup/bot-accounts.js";
 import { executed } from "../rollup/chain-types.js";
-import { requireNetwork } from "../rollup/connections.js";
+import { connectionTo, requireNetwork } from "../rollup/connections.js";
+import { solanaDepositChain } from "../rollup/deposit-chain.js";
+import { gaslessDepositBy } from "../rollup/deposit-reading.js";
 import type { FundRequests } from "../rollup/fund-desk.js";
 import { requireMainnetDeployment } from "../rollup/mainnet-deployment.js";
 import type { OpenDesk, OpenRequest } from "../rollup/open-desk.js";
 import { Program } from "../rollup/program.js";
 import { type Readiness, RollupVenue } from "../rollup/rollup-venue.js";
-import { deployedMarkets, loadDeployment, loadRollupSettings } from "../rollup/settings.js";
+import {
+  type RollupSettings,
+  deployedMarkets,
+  loadDeployment,
+  loadRollupSettings,
+} from "../rollup/settings.js";
+import { COLLATERAL_TOKEN, deployedToken } from "../rollup/tokens.js";
 import { countsFill } from "../data/stats.js";
 import { UserOrderCount } from "./user-order-count.js";
 import { type PublicData, type VenueWiring, recordAndBroadcastFill } from "./venue-wiring.js";
@@ -80,11 +89,29 @@ const gateAdmission = (
 
 const QUESTS_FOLDER = "quests";
 
+/** What the first deposit quest reads of Solana, or null when the deployment has no collateral token. */
+const depositWatchFor = (
+  rollup: RollupSettings,
+  sponsor: string,
+  onError: RollupWiringOptions["onError"],
+): DepositWatch | null => {
+  const token = deployedToken(rollup.deployment, COLLATERAL_TOKEN);
+  if (!token) {
+    onError("quests: the deployment names no collateral token, so no deposit is recognised", null);
+    return null;
+  }
+  return {
+    chain: solanaDepositChain(connectionTo(rollup.solanaRpcUrl)),
+    qualifies: (wallet, transaction) => gaslessDepositBy(sponsor, token.mint, wallet, transaction),
+  };
+};
+
 /** The quest service, or null unless the quest settings are all set. Throws when a quest file cannot be read. */
 const questServiceFor = (
   config: Config,
   markets: readonly MarketConfig[],
   seatLedger: SeatLedger | null,
+  rollup: RollupSettings,
   onError: RollupWiringOptions["onError"],
 ): QuestService | null => {
   const settings = questSettings(config);
@@ -100,6 +127,9 @@ const questServiceFor = (
     clock: systemClock,
     markets: markets.map((market) => market.id),
     questIds: settings.questIds,
+    deposits: settings.depositSponsor
+      ? depositWatchFor(rollup, settings.depositSponsor, onError)
+      : null,
     seatOpened: seatLedger ? (wallet) => seatLedger.openedFor(wallet) !== undefined : null,
     push: { url: settings.url, apiKey: settings.apiKey, fetch },
     onError,
@@ -191,7 +221,7 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       ? new SeatLedger(join(config.DATA_DIR, SEAT_RECORD_FILE), systemClock)
       : null;
   const quests = servesMarketData(role)
-    ? questServiceFor(config, markets, seatLedger, onError)
+    ? questServiceFor(config, markets, seatLedger, settings, onError)
     : null;
 
   let rollup: RollupVenue | null = null;

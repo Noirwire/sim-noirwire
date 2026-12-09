@@ -7,8 +7,9 @@ import { mulDivScale } from "../engine/money.js";
 import type { Fill } from "../engine/types.js";
 import { type Repeating, every, idleWithin } from "../scheduling/repeating.js";
 import { ChallengeBook } from "./challenge-book.js";
-import { PushOutbox } from "./push-outbox.js";
-import { type QuestKind, questsCompleted } from "./quest-rules.js";
+import { DepositChecker, type DepositWatch } from "./deposit-checker.js";
+import { type NewOutboxEntry, PushOutbox } from "./push-outbox.js";
+import { questsCompleted } from "./quest-rules.js";
 import { QuestState, type StoredSecret } from "./quest-state.js";
 import { questWeekOf, questWeekStartMs, utcDayOf } from "./quest-week.js";
 import {
@@ -35,9 +36,11 @@ const SECRETS_PER_MARKET = 20_000;
  */
 const SECRETS_KEPT_MS = 30 * DAY_MS;
 const CREDITS_KEPT_DAYS = 35;
-const GET_STARTED_RETRIED_FOR_MS = 30 * DAY_MS;
+const ONCE_ONLY_QUEST_RETRIED_FOR_MS = 30 * DAY_MS;
+const DEPOSIT_SWEEP_INTERVAL_MS = 5 * 60_000;
 const WEEKLY_QUEST_RETRIED_AFTER_WEEK_MS = 7 * DAY_MS;
 const PUSH_INTERVAL_MS = 30_000;
+const AWARD_SAVE_RETRY_MS = 500;
 const CLEAN_UP_INTERVAL_MS = 10 * 60_000;
 
 export interface Refused {
@@ -69,7 +72,9 @@ export interface QuestServiceOptions {
   clock: Clock;
   /** The markets orders may name. */
   markets: readonly string[];
-  questIds: Record<QuestKind, string>;
+  questIds: Record<"getStarted" | "threeDays" | "streak", string> & { firstDeposit?: string };
+  /** What the deposit quest reads of Solana; null, or no firstDeposit id, leaves that quest off. */
+  deposits?: DepositWatch | null;
   /** Whether the wallet holds an opened seat; null where no seat record is kept. */
   seatOpened: ((wallet: string) => boolean) | null;
   push: { url: string; apiKey: string; fetch: typeof fetch };
@@ -97,9 +102,15 @@ export class QuestService {
   private readonly state: QuestState;
   private readonly challenges: ChallengeBook;
   private readonly outbox: PushOutbox;
+  private readonly deposits: DepositChecker | null;
   private readonly recentFills = new Map<string, RecentFill[]>();
   private loops: Repeating[] = [];
   private background: Promise<void> = Promise.resolve();
+  /** Awards between their outbox entry being saved and their own being saved: nothing is sent meanwhile. */
+  private awardsBeingSaved = 0;
+  private stopping = false;
+  /** Award writes a stop cut short, each still holding the pause up. */
+  private awardSavesOwed = 0;
 
   /** Throws when a quest file exists and cannot be read. */
   constructor(private readonly options: QuestServiceOptions) {
@@ -111,22 +122,43 @@ export class QuestService {
       url: options.push.url,
       apiKey: options.push.apiKey,
       fetch: options.push.fetch,
+      paused: () => this.awardsBeingSaved > 0,
       onError: options.onError,
     });
+    this.deposits =
+      options.deposits && options.questIds.firstDeposit
+        ? new DepositChecker({
+            ...options.deposits,
+            state: this.state,
+            onError: options.onError,
+          })
+        : null;
   }
 
   start(): void {
     if (this.loops.length > 0) return;
+    this.stopping = false;
+    this.resumeOwedAwardSaves();
     const report = (what: string) => (error: unknown) => this.options.onError(what, error);
     this.recheck();
     this.loops = [
       every(PUSH_INTERVAL_MS, () => this.outbox.pushDue(), report("pushing quests")),
       every(CLEAN_UP_INTERVAL_MS, () => this.cleanUp(), report("cleaning up quest records")),
+      ...(this.deposits
+        ? [
+            every(
+              DEPOSIT_SWEEP_INTERVAL_MS,
+              () => this.sweepDeposits(),
+              report("checking deposits"),
+            ),
+          ]
+        : []),
     ];
     void this.outbox.pushDue().catch(report("pushing quests"));
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     for (const loop of this.loops) loop.stop();
     await idleWithin([...this.loops, { idle: () => this.idle() }], 2_000);
     this.loops = [];
@@ -134,8 +166,12 @@ export class QuestService {
 
   /** Resolves once the writes and pushes under way have ended. */
   async idle(): Promise<void> {
-    await this.background;
-    await this.outbox.idle();
+    let waitedFor: Promise<void>;
+    do {
+      waitedFor = this.background;
+      await waitedFor;
+      await this.outbox.idle();
+    } while (waitedFor !== this.background);
   }
 
   /** Sends the pushes that are due. */
@@ -150,6 +186,29 @@ export class QuestService {
    */
   recheck(): void {
     for (const { wallet, week } of this.state.creditedWeeks()) this.award(wallet, week);
+    if (!this.deposits) return;
+    const week = questWeekOf(this.options.clock.nowMs());
+    for (const wallet of this.state.depositedWallets()) this.award(wallet, week);
+  }
+
+  /**
+   * Looks for the first deposit of the wallets with an active device that have not completed that
+   * quest, a bounded number at a time. Resolves once the wallets have been read.
+   */
+  async sweepDeposits(): Promise<void> {
+    if (!this.deposits) return;
+    const now = this.options.clock.nowMs();
+    const waiting = this.state
+      .walletsWithActiveDevice(now)
+      .filter((wallet) => !this.state.awardsOf(wallet).some((a) => a.quest === "firstDeposit"));
+    await this.checkDeposits(waiting);
+  }
+
+  private async checkDeposits(wallets: readonly string[]): Promise<void> {
+    if (!this.deposits || wallets.length === 0) return;
+    const found = await this.deposits.check(wallets);
+    const week = questWeekOf(this.options.clock.nowMs());
+    for (const wallet of found) this.award(wallet, week);
   }
 
   issueChallenge(wallet: string): { challenge: string; expiresAtMs: number } {
@@ -179,6 +238,7 @@ export class QuestService {
       this.options.onError("saving the quest devices", error);
       return NOT_VALID;
     }
+    this.inBackground("checking deposits", this.checkDeposits([wallet]));
     return { ok: true };
   }
 
@@ -325,30 +385,89 @@ export class QuestService {
   }
 
   private award(wallet: string, week: number): void {
+    const now = this.options.clock.nowMs();
     const completed = questsCompleted({
       credits: this.state.creditsOf(wallet),
       awards: this.state.awardsOf(wallet),
       week,
       seatOpened: this.options.seatOpened?.(wallet) ?? false,
+      deviceActive: this.state.hasActiveDevice(wallet, now),
+      depositConfirmed: this.deposits !== null && this.state.deposit(wallet)?.deposited === true,
     });
     if (completed.length === 0) return;
-    const now = this.options.clock.nowMs();
-    const queued = completed.map(({ quest, week: questWeek }) =>
-      this.outbox
-        .enqueue({
+    const pushes = completed.flatMap(({ quest, week: questWeek }) => {
+      const questId = this.options.questIds[quest];
+      if (!questId) return [];
+      this.state.addAward({ wallet, quest, week: questWeek });
+      return [
+        {
           wallet,
-          questId: this.options.questIds[quest],
+          questId,
           week: questWeek,
           giveUpAtMs:
-            quest === "getStarted"
-              ? now + GET_STARTED_RETRIED_FOR_MS
+            quest === "getStarted" || quest === "firstDeposit"
+              ? now + ONCE_ONLY_QUEST_RETRIED_FOR_MS
               : questWeekStartMs(questWeek + 1) + WEEKLY_QUEST_RETRIED_AFTER_WEEK_MS,
-        })
-        .then(() => this.state.addAward({ wallet, quest, week: questWeek })),
-    );
+        },
+      ];
+    });
+    if (pushes.length === 0) return;
+    this.awardsBeingSaved += 1;
     this.inBackground(
       "saving the quest awards",
-      Promise.all(queued).then(() => this.state.saveAwards()),
+      this.writeAwards(pushes).then((saved) => (saved ? this.outbox.pushDue() : undefined)),
+    );
+  }
+
+  /**
+   * Saves the outbox entries, then the awards, and lowers the pause that `award` raised only once
+   * the awards are on disk: a failed award write is retried, with nothing sent meanwhile, until it
+   * lands or the service stops. A failed entry write is reported and lowers the pause, since there
+   * is nothing yet to send.
+   */
+  private async writeAwards(pushes: NewOutboxEntry[]): Promise<boolean> {
+    try {
+      await Promise.all(pushes.map((push) => this.outbox.enqueue(push)));
+    } catch (error) {
+      this.awardsBeingSaved -= 1;
+      throw error;
+    }
+    const saved = await this.saveAwardsUntilLanded();
+    if (saved) this.awardsBeingSaved -= 1;
+    else this.awardSavesOwed += 1;
+    return saved;
+  }
+
+  /** Retries the award write until it lands (true) or the service stops (false). */
+  private async saveAwardsUntilLanded(): Promise<boolean> {
+    for (;;) {
+      try {
+        await this.state.saveAwards();
+        return true;
+      } catch (error) {
+        this.options.onError("saving the quest awards", error);
+      }
+      if (this.stopping) return false;
+      await new Promise((resolve) => setTimeout(resolve, AWARD_SAVE_RETRY_MS));
+      if (this.stopping) return false;
+    }
+  }
+
+  /** Takes up the award writes a stop cut short: the pause stays up until they land. */
+  private resumeOwedAwardSaves(): void {
+    const owed = this.awardSavesOwed;
+    if (owed === 0) return;
+    this.awardSavesOwed = 0;
+    this.inBackground(
+      "saving the quest awards",
+      this.saveAwardsUntilLanded().then((saved) => {
+        if (!saved) {
+          this.awardSavesOwed += owed;
+          return undefined;
+        }
+        this.awardsBeingSaved -= owed;
+        return this.outbox.pushDue();
+      }),
     );
   }
 
