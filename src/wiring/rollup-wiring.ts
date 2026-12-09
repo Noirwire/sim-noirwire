@@ -20,7 +20,12 @@ import type { BotSpec } from "../rollup/bot-accounts.js";
 import { executed } from "../rollup/chain-types.js";
 import { connectionTo, requireNetwork } from "../rollup/connections.js";
 import { solanaDepositChain } from "../rollup/deposit-chain.js";
-import { gaslessDepositBy } from "../rollup/deposit-reading.js";
+import {
+  type ChainTransaction,
+  gaslessDepositBy,
+  keyDepositAfter,
+  sponsoredFundBy,
+} from "../rollup/deposit-reading.js";
 import type { FundRequests } from "../rollup/fund-desk.js";
 import { requireMainnetDeployment } from "../rollup/mainnet-deployment.js";
 import type { OpenDesk, OpenRequest } from "../rollup/open-desk.js";
@@ -34,6 +39,7 @@ import {
 } from "../rollup/settings.js";
 import { COLLATERAL_TOKEN, deployedToken } from "../rollup/tokens.js";
 import { countsFill } from "../data/stats.js";
+import { depositSponsorKey } from "./deposit-sponsor.js";
 import { UserOrderCount } from "./user-order-count.js";
 import { type PublicData, type VenueWiring, recordAndBroadcastFill } from "./venue-wiring.js";
 
@@ -92,7 +98,8 @@ const QUESTS_FOLDER = "quests";
 /** What the first deposit quest reads of Solana, or null when the deployment has no collateral token. */
 const depositWatchFor = (
   rollup: RollupSettings,
-  sponsor: string,
+  gaslessSponsor: string,
+  ownSponsor: string | undefined,
   onError: RollupWiringOptions["onError"],
 ): DepositWatch | null => {
   const token = deployedToken(rollup.deployment, COLLATERAL_TOKEN);
@@ -100,9 +107,19 @@ const depositWatchFor = (
     onError("quests: the deployment names no collateral token, so no deposit is recognised", null);
     return null;
   }
+  const gasless = (wallet: string, transaction: ChainTransaction) =>
+    gaslessDepositBy(gaslessSponsor, token.mint, wallet, transaction);
   return {
     chain: solanaDepositChain(connectionTo(rollup.solanaRpcUrl)),
-    qualifies: (wallet, transaction) => gaslessDepositBy(sponsor, token.mint, wallet, transaction),
+    qualifies: gasless,
+    ...(ownSponsor
+      ? {
+          lead: (wallet: string, transaction: ChainTransaction) =>
+            sponsoredFundBy(ownSponsor, token.mint, wallet, transaction),
+          keyQualifies: (key: string, transaction: ChainTransaction, afterSlot: number) =>
+            keyDepositAfter(gaslessSponsor, token.mint, key, transaction, afterSlot),
+        }
+      : {}),
   };
 };
 
@@ -128,7 +145,12 @@ const questServiceFor = (
     markets: markets.map((market) => market.id),
     questIds: settings.questIds,
     deposits: settings.depositSponsor
-      ? depositWatchFor(rollup, settings.depositSponsor, onError)
+      ? depositWatchFor(
+          rollup,
+          settings.depositSponsor,
+          depositSponsorKey(config)?.publicKey.toBase58(),
+          onError,
+        )
       : null,
     seatOpened: seatLedger ? (wallet) => seatLedger.openedFor(wallet) !== undefined : null,
     push: { url: settings.url, apiKey: settings.apiKey, fetch },

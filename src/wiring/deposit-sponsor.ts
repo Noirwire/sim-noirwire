@@ -1,0 +1,62 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Keypair } from "@solana/web3.js";
+import { type Config, isMainnet } from "../config/config.js";
+import { servesAccountDesk } from "../config/role.js";
+import { MAX_KEYS_PER_WALLET } from "../quests/deposit-checker.js";
+import { connectionTo } from "../rollup/connections.js";
+import { DepositSponsorDesk, solanaSponsorChain } from "../rollup/deposit-sponsor.js";
+import { secretKey } from "../rollup/settings.js";
+import { FileSponsorLedger } from "../rollup/sponsor-ledger.js";
+
+const KEY_SETTING = "DEPOSIT_SPONSOR_SECRET_KEY_FILE";
+const LEDGER_FILE = "deposit-sponsor.json";
+
+/** The deposit sponsor's keypair, or null when no key file is set. Throws, naming the setting only, when the file is unusable. */
+export const depositSponsorKey = (config: Config): Keypair | null => {
+  const path = config.DEPOSIT_SPONSOR_SECRET_KEY_FILE;
+  if (!path) return null;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    throw new Error(`${KEY_SETTING} must be a readable keypair file`);
+  }
+  return secretKey(KEY_SETTING, text);
+};
+
+/**
+ * The deposit sponsor's desk, or undefined while it is off (no key file) or this process does not
+ * serve the account desk. The USDC it handles is Solana mainnet's, so it refuses to start on any
+ * other network, and it reads and simulates through SOLANA_RPC_URL.
+ */
+export const depositSponsorDeskFor = (config: Config): DepositSponsorDesk | undefined => {
+  if (!servesAccountDesk(config.SIM_ROLE)) return undefined;
+  const key = depositSponsorKey(config);
+  if (!key) return undefined;
+  if (!isMainnet(config)) {
+    throw new Error(`${KEY_SETTING} is set, but sponsored deposits are for NETWORK=mainnet only`);
+  }
+  if (!config.SOLANA_RPC_URL) throw new Error(`${KEY_SETTING} needs SOLANA_RPC_URL`);
+  if (config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER > MAX_KEYS_PER_WALLET) {
+    throw new Error(
+      `DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER is ${config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER}, but the first deposit quest follows at most ${MAX_KEYS_PER_WALLET} keys of a wallet. Lower it to ${MAX_KEYS_PER_WALLET} or less.`,
+    );
+  }
+  return new DepositSponsorDesk({
+    key,
+    limits: {
+      feeAtoms: BigInt(config.DEPOSIT_SPONSOR_FEE_ATOMS),
+      rentFeeAtoms: BigInt(config.DEPOSIT_SPONSOR_RENT_FEE_ATOMS),
+      minAtoms: BigInt(config.DEPOSIT_SPONSOR_MIN_ATOMS),
+      maxComputeUnits: config.DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS,
+      maxMicroLamportsPerCu: config.DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU,
+      minSponsorLamports: BigInt(config.DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS),
+      hourlyLamports: BigInt(config.DEPOSIT_SPONSOR_HOURLY_LAMPORTS),
+      maxReturns: config.DEPOSIT_SPONSOR_MAX_RETURNS,
+      maxKeysPerOwner: config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER,
+    },
+    ledger: new FileSponsorLedger(join(config.DATA_DIR, LEDGER_FILE)),
+    chain: solanaSponsorChain(connectionTo(config.SOLANA_RPC_URL)),
+  });
+};

@@ -75,7 +75,7 @@ export interface RollupSettings {
 }
 
 /** A secret key as the 64-byte JSON array a Solana keypair file holds. Security: the value is never echoed. */
-const secretKey = (name: string, value: string): Keypair => {
+export const secretKey = (name: string, value: string): Keypair => {
   try {
     const bytes = z.array(z.number().int().min(0).max(255)).length(64).parse(JSON.parse(value));
     return Keypair.fromSecretKey(Uint8Array.from(bytes));

@@ -22,6 +22,7 @@ import { MAINNET_WAKE_BACKOFF, ROLLUP_BACKOFF, waitFor } from "./scheduling/back
 import { type Repeating, every, idleWithin } from "./scheduling/repeating.js";
 import { StartUp } from "./scheduling/start-up.js";
 import { HedgeNotAvailable, type OpenedBots, openBots } from "./wiring/bots.js";
+import { depositSponsorDeskFor } from "./wiring/deposit-sponsor.js";
 import { memoryWiring } from "./wiring/memory-wiring.js";
 import { rollupWiring } from "./wiring/rollup-wiring.js";
 import { KeyCheckpointRequired } from "./rollup/program.js";
@@ -270,6 +271,7 @@ export const startApp = async (
 
   const server = await buildServer({
     config,
+    depositSponsor: depositSponsorDeskFor(config),
     venue: wiring.venue,
     ...data,
     problems: { onError: logError, onRecovered: logRecovered },

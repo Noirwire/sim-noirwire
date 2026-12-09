@@ -186,6 +186,41 @@ const envSchema = z.object({
   /** The public key of the fee service's sponsor, which pays every gasless deposit's fee. The first deposit quest is off without it. */
   QUEST_DEPOSIT_SPONSOR: publicKeyText(),
 
+  /**
+   * Sponsored deposits: the keypair file of the sponsor that co-signs a wallet's deposit transaction as
+   * its fee payer (same file format as GATE_SECRET_KEY_FILE). Unset, the deposit routes answer 503.
+   */
+  DEPOSIT_SPONSOR_SECRET_KEY_FILE: z.string().min(1).optional(),
+  /** What the wallet pays the sponsor for each sponsored deposit, in USDC atoms (6 decimals). 100000 is 0.10 USDC. */
+  DEPOSIT_SPONSOR_FEE_ATOMS: positiveInt(100_000),
+  /**
+   * What a transaction that makes a USDC account (the deposit key's, or the receiving wallet's on a return) pays the sponsor on top,
+   * in USDC atoms. It covers the account's rent, which whoever controls the account could otherwise collect by closing it.
+   * 500000 is 0.50 USDC.
+   */
+  DEPOSIT_SPONSOR_RENT_FEE_ATOMS: positiveInt(500_000),
+  /** The least a sponsored deposit moves to the deposit key, in USDC atoms. 1000000 is 1 USDC. */
+  DEPOSIT_SPONSOR_MIN_ATOMS: positiveInt(1_000_000),
+  /**
+   * The most compute units a sponsored transaction may ask for. The sponsor pays the fee, so this and the price below cap what one request can cost it.
+   * A deposit measured 13,900 to 15,400 units on mainnet; the default leaves room for a wallet's assertion instructions.
+   */
+  DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS: positiveInt(50_000),
+  /** The most a sponsored transaction may pay per compute unit, in micro-lamports. */
+  DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU: positiveInt(50_000),
+  /** The sponsor refuses (503) while its SOL, less what it has promised to spend, is under this many lamports. The default is 0.05 SOL. */
+  DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS: positiveInt(50_000_000),
+  /** The most the sponsor promises to spend, worst case, on the signatures it gives out in any hour. The default is 0.1 SOL. */
+  DEPOSIT_SPONSOR_HOURLY_LAMPORTS: positiveInt(100_000_000),
+  /** How many different deposit keys the sponsor makes for one wallet. Each new key costs the sponsor the rent of its USDC account. */
+  DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER: positiveInt(2),
+  /** How many times the sponsor co-signs a return for one deposit key. */
+  DEPOSIT_SPONSOR_MAX_RETURNS: positiveInt(3),
+  /** Requests a network address may make to each sponsor route in a minute. */
+  DEPOSIT_SPONSOR_IP_PER_MINUTE: positiveInt(6),
+  /** Requests one owner (or key, on the return route) may make to each sponsor route in a minute. */
+  DEPOSIT_SPONSOR_OWNER_PER_MINUTE: positiveInt(3),
+
   STATS_LATENCY_WINDOW: positiveInt(500),
 
   // VENUE=rollup. `rollup/settings.ts` says which are required and checks them together.
@@ -225,14 +260,15 @@ export interface QuestSettings {
   apiKey: string;
   url: string;
   questIds: { getStarted: string; threeDays: string; streak: string; firstDeposit?: string };
-  /** The gasless sponsor's public key; set exactly when the first deposit quest is on. */
+  /** The gasless sponsor's public key, when one is set with the first deposit quest's id. */
   depositSponsor?: string;
 }
 
 /**
  * The quest settings, or null unless the key and all three quest ids are set. The first deposit
- * quest is carried only when both its id and the sponsor's public key are set, and is never
- * required.
+ * quest is carried only when both its id and the gasless sponsor's public key are set, and is
+ * never required. The gasless sponsor is needed also for deposits through this service's own
+ * deposit sponsor, which count only once the deposit key has made a gasless deposit.
  */
 export const questSettings = (config: Config): QuestSettings | null => {
   const apiKey = config.MAGICBLOCK_QUESTS_API_KEY;

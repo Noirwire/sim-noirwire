@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { z } from "zod";
 
 /**
- * One JSON record on disk, written to a temporary file and renamed into place. A file that exists
+ * One JSON record on disk, written to a temporary file, flushed to the disk, renamed into place,
+ * and the folder flushed too, so a record handed back as saved survives a power cut. A file that exists
  * and cannot be read stops the start rather than being forgotten.
  */
 export class JsonFile<T> {
@@ -14,6 +15,10 @@ export class JsonFile<T> {
     private readonly path: string,
     private readonly schema: z.ZodType<T>,
     private readonly empty: () => T,
+    private readonly record = {
+      noun: "quest record",
+      loss: "quests will not start without it, because it would forget what was earned.",
+    },
   ) {}
 
   load(): T {
@@ -23,8 +28,8 @@ export class JsonFile<T> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return this.empty();
       throw new Error(
-        `the quest record at ${this.path} cannot be read. Fix its permissions or restore it from a backup: ` +
-          "quests will not start without it, because it would forget what was earned.",
+        `the ${this.record.noun} at ${this.path} cannot be read. Fix its permissions or restore it from a backup: ` +
+          this.record.loss,
       );
     }
     let parsed: unknown = null;
@@ -36,8 +41,8 @@ export class JsonFile<T> {
     const result = this.schema.safeParse(parsed);
     if (!result.success) {
       throw new Error(
-        `the quest record at ${this.path} is not in the form this service writes. ` +
-          "Restore it from a backup: quests will not start without it, because it would forget what was earned.",
+        `the ${this.record.noun} at ${this.path} is not in the form this service writes. ` +
+          `Restore it from a backup: ${this.record.loss}`,
       );
     }
     return result.data;
@@ -47,8 +52,20 @@ export class JsonFile<T> {
     const text = JSON.stringify(value);
     const write = this.saving.then(async () => {
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-      await writeFile(`${this.path}.tmp`, text, { mode: 0o600 });
+      const temporary = await open(`${this.path}.tmp`, "w", 0o600);
+      try {
+        await temporary.writeFile(text);
+        await temporary.sync();
+      } finally {
+        await temporary.close();
+      }
       await rename(`${this.path}.tmp`, this.path);
+      const folder = await open(dirname(this.path), "r");
+      try {
+        await folder.sync();
+      } finally {
+        await folder.close();
+      }
     });
     this.saving = write.catch(() => {});
     return write;
