@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { KeyCheckpoint } from "../rollup/chain-types.js";
 import type { CandleSnapshotEntry } from "./candles.js";
 import type { StoredStats } from "./stats.js";
 
@@ -15,8 +16,8 @@ export interface SnapshotData {
   stats?: StoredStats;
   /** The chain's order count that is not users' (as a decimal string): what the user order count is measured from. */
   userOrderBaseline?: string;
-  /** Per bot owner address, where its one-time order keys stand. No secret: indices only. */
-  orderKeyCheckpoints?: Record<string, { indices: number[]; nextIndex: number }>;
+  /** Per bot owner address, where its pool of order keys stands and which are cooling. No secret: indices and times only. */
+  orderKeyCheckpoints?: Record<string, KeyCheckpoint>;
 }
 
 const FILE_NAME = "snapshot.json";

@@ -40,7 +40,8 @@ export interface BotAccountsOptions {
 
 /**
  * The bots as ordinary traders on the program: each with its own seat, its
- * own private view and one-time order keys, opened with the gate's signature
+ * own private view and order keys from a reused pool (a key returns only after everything it
+ * signed has expired), opened with the gate's signature
  * and funded from the faucet.
  */
 export class BotAccounts {

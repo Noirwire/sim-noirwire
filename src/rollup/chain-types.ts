@@ -156,10 +156,18 @@ export interface SeatRange {
 
 export type DepositTarget = "collateral" | { spotToken: number };
 
-/** Where a trader's four live order keys sit in their derivation. It holds no secret. */
+/**
+ * Where a trader's four live order keys sit in their derivation, and which retired keys are still
+ * cooling before they may be used again, as `[index, readyAtMs]`. `coolingFloor` is `[below,
+ * readyAtMs]`: every index under `below` that is not live waits until `readyAtMs`. It holds no secret.
+ */
 export interface KeyCheckpoint {
   indices: number[];
   nextIndex: number;
+  cooling?: [number, number][];
+  coolingFloor?: [number, number];
+  /** While it is in the future the keys have no history and no instruction is signed. */
+  recoveringUntil?: number;
 }
 
 export type Unsubscribe = () => Promise<void>;

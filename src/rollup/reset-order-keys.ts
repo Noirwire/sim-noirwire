@@ -74,6 +74,7 @@ export const describeReset = (candidates: readonly ResetCandidate[]): string =>
     "This replaces ALL FOUR order keys of each maker seat below with the first four keys of its derivation.",
     "It is signed by the owner key, so any other running copy that holds the same owner key can undo it.",
     "Stop every other instance first, and use it only when the saved checkpoint is gone or no longer fits.",
+    "Each owner's reset waits about 90 seconds before it sends anything, so a signed instruction of the old keys cannot run again.",
     "",
     ...candidates.map(({ market, owner }) => `  ${market}  owner ${owner.publicKey.toBase58()}`),
     "",

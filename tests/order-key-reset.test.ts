@@ -18,7 +18,7 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
   };
 });
 
-import { OrderKeyManager } from "@noirwire/orderbook";
+import { OrderKeyManager, OrderKeysRecovering, REUSE_COOLDOWN_MS } from "@noirwire/orderbook";
 import { makerTraderKey } from "../src/bots/bot-traders.js";
 import { BotAccounts } from "../src/rollup/bot-accounts.js";
 import type { KeyCheckpoint } from "../src/rollup/chain-types.js";
@@ -26,6 +26,7 @@ import { Session } from "../src/rollup/connections.js";
 import {
   KeyCheckpointRequired,
   Program,
+  ProgramTrader,
   SeatNotOpen,
   firstOrderKeys,
   type GateAccess,
@@ -40,6 +41,19 @@ const owner = Keypair.generate();
 class StandInProgram extends Program {
   seatExists = true;
   signIns = 0;
+  /** Each wait it was asked for, with how many key changes had been sent by then. */
+  waits: { ms: number; sentBefore: number }[] = [];
+  said: string[] = [];
+
+  constructor(programId: string) {
+    super(
+      programId,
+      async (ms) => {
+        this.waits.push({ ms, sentBefore: chain.sent.length });
+      },
+      (line) => this.said.push(line),
+    );
+  }
 
   protected override async ownerConnection(): Promise<Connection> {
     this.signIns += 1;
@@ -86,7 +100,8 @@ describe("an order key checkpoint that is missing or does not fit, with the rese
     expect(refusal).toBeInstanceOf(KeyCheckpointRequired);
     expect((refusal as Error).message).toContain("no longer fits");
     expect(chain.sent).toEqual([]);
-  });
+    // The client now also searches the low indices up to 100,000 before giving up, about 25 s.
+  }, 90_000);
 
   it("starts from a checkpoint that fits, sending nothing", async () => {
     chain.viewKeys = firstOrderKeys(owner);
@@ -138,6 +153,107 @@ describe("an order key checkpoint that is missing or does not fit, with the rese
       program.ownTrader("http://rollup.example", owner, undefined, undefined, "replace"),
     ).resolves.not.toBeNull();
     expect(chain.sent).toHaveLength(1);
+  });
+});
+
+describe("a reset waits one cooldown before it sends the first keys again", () => {
+  it("waits before the replacing start sends set_order_keys, and says trading resumes later", async () => {
+    const program = new StandInProgram(PROGRAM_ID);
+
+    await program.ownTrader("http://rollup.example", owner, undefined, undefined, "replace");
+
+    expect(program.waits).toEqual([{ ms: REUSE_COOLDOWN_MS, sentBefore: 0 }]);
+    expect(chain.sent).toHaveLength(1);
+    expect(program.said.join("\n")).toContain("trading resumes in about 90 s");
+  });
+
+  it("waits before the deliberate reset sends set_order_keys", async () => {
+    const program = new StandInProgram(PROGRAM_ID);
+
+    await program.resetOrderKeys("http://rollup.example", owner);
+
+    expect(program.waits).toEqual([{ ms: REUSE_COOLDOWN_MS, sentBefore: 0 }]);
+    expect(chain.sent).toHaveLength(1);
+  });
+
+  it("does not wait when the view already holds the first four keys", async () => {
+    chain.viewKeys = firstOrderKeys(owner);
+    const program = new StandInProgram(PROGRAM_ID);
+
+    await program.ownTrader("http://rollup.example", owner, undefined, undefined, "replace");
+
+    expect(program.waits).toEqual([]);
+    expect(chain.sent).toEqual([]);
+  });
+
+  it.each(["replace", "refuse"] as const)(
+    "starts a view that holds the first four keys recovering on the %s setting: the first take refuses, then works after the cooldown",
+    async (keyReset) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        chain.viewKeys = firstOrderKeys(owner);
+        const program = new StandInProgram(PROGRAM_ID);
+        const trader = await program.ownTrader(
+          "http://rollup.example",
+          owner,
+          undefined,
+          undefined,
+          keyReset,
+        );
+        const keys = (trader as unknown as { keys: OrderKeyManager }).keys;
+
+        expect(() => keys.take()).toThrow(OrderKeysRecovering);
+
+        vi.advanceTimersByTime(REUSE_COOLDOWN_MS);
+        expect(() => keys.take()).not.toThrow();
+        trader?.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+describe("order keys that are recovering", () => {
+  const traderWith = (placeOrder: () => Promise<unknown>): ProgramTrader => {
+    const trader = new ProgramTrader(
+      "http://rollup.example",
+      Keypair.generate(),
+      {} as never,
+      Keypair.generate().publicKey,
+      {} as Connection,
+    );
+    (trader as unknown as { client: unknown }).client = { placeOrder, close: () => {} };
+    return trader;
+  };
+  const quote = {
+    side: "buy" as const,
+    type: "postOnly" as const,
+    price: 100_000n,
+    size: 10n,
+    reduceOnly: false,
+    secret: new Uint8Array(32),
+  };
+
+  it("skips the refresh without tearing the trader down, and a later one goes through", async () => {
+    let recovering = true;
+    const placed = {
+      outcome: "placed",
+      result: { status: 0, rested: 1n, filled: 0n },
+      sendToResultMs: 5,
+    };
+    const trader = traderWith(async () => {
+      if (recovering) throw new OrderKeysRecovering(Date.now() + 1_000);
+      return placed;
+    });
+
+    const skipped = await trader.place(0, quote);
+    expect(skipped.status).toBe("expired");
+    expect((trader as unknown as { signInAgain: boolean }).signInAgain).toBe(false);
+
+    recovering = false;
+    const later = await trader.place(0, quote);
+    expect(later.status).not.toBe("expired");
   });
 });
 

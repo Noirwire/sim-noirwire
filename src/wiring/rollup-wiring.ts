@@ -29,7 +29,7 @@ import {
 import type { FundRequests } from "../rollup/fund-desk.js";
 import { requireMainnetDeployment } from "../rollup/mainnet-deployment.js";
 import type { OpenDesk, OpenRequest } from "../rollup/open-desk.js";
-import { Program } from "../rollup/program.js";
+import { Program, readKeyCheckpoints } from "../rollup/program.js";
 import { type Readiness, RollupVenue } from "../rollup/rollup-venue.js";
 import {
   type RollupSettings,
@@ -261,7 +261,7 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       markets,
       bots: roles.map((role, at) => ({ ...role, owner: settings.botOwners[at] })),
       recordedThrough: snapshot?.tapeCursors ?? {},
-      keyCheckpoints: snapshot?.orderKeyCheckpoints ?? {},
+      keyCheckpoints: readKeyCheckpoints(snapshot?.orderKeyCheckpoints),
       keyReset: requiresKeyCheckpoint(config) ? "refuse" : "replace",
       handlers: {
         onFill: ({ fill, origin, botSides, replayed }) => {
