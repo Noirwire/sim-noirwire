@@ -103,7 +103,7 @@ describe("the sponsor routes while the sponsor is not set up", () => {
   it("are off by default in the configuration", () => {
     const config = loadConfig({} as NodeJS.ProcessEnv);
     expect(config.DEPOSIT_SPONSOR_SECRET_KEY_FILE).toBeUndefined();
-    expect(config.DEPOSIT_SPONSOR_FEE_ATOMS).toBe(100_000);
+    expect(config.DEPOSIT_SPONSOR_FEE_ATOMS).toBe(10_000);
     expect(config.DEPOSIT_SPONSOR_MIN_ATOMS).toBe(1_000_000);
     expect(config.DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS).toBe(50_000);
     expect(config.DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU).toBe(50_000);

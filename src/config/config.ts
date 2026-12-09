@@ -192,7 +192,7 @@ const envSchema = z.object({
    */
   DEPOSIT_SPONSOR_SECRET_KEY_FILE: z.string().min(1).optional(),
   /** What the wallet pays the sponsor for each sponsored deposit, in USDC atoms (6 decimals). 100000 is 0.10 USDC. */
-  DEPOSIT_SPONSOR_FEE_ATOMS: positiveInt(100_000),
+  DEPOSIT_SPONSOR_FEE_ATOMS: positiveInt(10_000),
   /**
    * What a transaction that makes a USDC account (the deposit key's, or the receiving wallet's on a return) pays the sponsor on top,
    * in USDC atoms. It covers the account's rent, which whoever controls the account could otherwise collect by closing it.
