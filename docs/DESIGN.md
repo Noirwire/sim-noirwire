@@ -128,6 +128,22 @@ fill's own time:
 - Get started, once ever: the wallet holds an opened seat (mainnet only, where the seat record is
   kept) and one order's credited fills total at least 9 dollars. The quest text says 10, so an
   order sized at 10 that fills a little under after fees or a price move still counts.
+- Make your first deposit, once ever, only when `QUEST_FIRST_DEPOSIT_ID` and
+  `QUEST_DEPOSIT_SPONSOR` (the public key of the fee service's sponsor) are both set: the wallet
+  has an active device (the same consent) and, at any time before or after switching it on, a
+  confirmed and successful Solana transaction it signed that is a gasless deposit. That is a
+  transaction the sponsor paid the fee of, holding the ephemeral token program's deposit setup
+  (instruction 24; a withdrawal is 26) with the wallet as owner, a shuttle derived for that owner,
+  the deployment's USDC mint and the shuttle number in the instruction, and the tokens taken from
+  the wallet's own USDC token account, for at least 10 USDC (10,000,000 atoms). The deposit into
+  the seat itself happens in the private rollup, which the service cannot read, so the base layer
+  transaction that starts it is what is recognised. A withdrawal, another fee payer, another
+  owner's shuttle, another mint, a failed transaction or a smaller amount does not count. The service reads the
+  wallet's signatures from the Solana RPC, when a device is switched on and every 5 minutes for at
+  most 20 wallets that have a device and no award yet. It keeps, in `deposits.json`, the newest
+  signature it has checked per wallet and whether a deposit was found, so a signature is fetched
+  once. An RPC error awards nothing and is tried again on the next sweep. The completion goes
+  through the outbox like Get started (retried hourly for up to 30 days).
 - Trade on 3 days, once per quest week: at least 10 dollars credited on each of three UTC days.
 - 4 weeks in a row, once per run: Trade on 3 days in four consecutive quest weeks. After it is
   pushed the run starts again from zero; a missed week resets it.

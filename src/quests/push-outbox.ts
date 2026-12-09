@@ -44,6 +44,8 @@ export interface PushOutboxOptions {
   url: string;
   apiKey: string;
   fetch: typeof fetch;
+  /** While this is true nothing is sent, and what is due waits for the next `pushDue`. */
+  paused?(): boolean;
   onError(what: string, error: unknown): void;
 }
 
@@ -70,8 +72,8 @@ export class PushOutbox {
   }
 
   /**
-   * Adds an entry unless the same wallet, quest and week is already waiting, and starts pushing.
-   * Resolves once the entry is on disk.
+   * Adds an entry unless the same wallet, quest and week is already waiting. Resolves once the
+   * entry is on disk; nothing is sent until `pushDue` is called.
    */
   enqueue(entry: NewOutboxEntry): Promise<void> {
     const waiting = this.entries.some(
@@ -87,11 +89,7 @@ export class PushOutbox {
       nextAttemptAtMs: this.options.clock.nowMs(),
       failures: 0,
     });
-    const saved = this.save();
-    void saved
-      .then(() => this.pushDue())
-      .catch((error: unknown) => this.options.onError("pushing quests", error));
-    return saved;
+    return this.save();
   }
 
   /** Resolves once the push under way has ended. */
@@ -102,7 +100,7 @@ export class PushOutbox {
   /** Sends every entry that is due, one at a time. Does nothing after the key was refused. */
   pushDue(): Promise<void> {
     if (this.pushing) return this.pushing;
-    if (this.halted) return Promise.resolve();
+    if (this.halted || this.options.paused?.()) return Promise.resolve();
     this.pushing = this.pushEveryDueEntry().finally(() => {
       this.pushing = null;
     });
@@ -115,7 +113,11 @@ export class PushOutbox {
   }
 
   private async pushEveryDueEntry(): Promise<void> {
-    for (let entry = this.nextDue(); entry && !this.halted; entry = this.nextDue()) {
+    for (
+      let entry = this.nextDue();
+      entry && !this.halted && !this.options.paused?.();
+      entry = this.nextDue()
+    ) {
       await this.push(entry);
     }
   }

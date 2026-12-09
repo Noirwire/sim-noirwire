@@ -38,9 +38,23 @@ const creditSchema = z.object({
 });
 const awardSchema = z.object({
   wallet: z.string(),
-  quest: z.enum(["getStarted", "threeDays", "streak"]),
+  quest: z.enum(["getStarted", "threeDays", "streak", "firstDeposit"]),
   week: z.number().int(),
 });
+const depositSchema = z.object({
+  wallet: z.string(),
+  /** The newest signature up to which every signature of the wallet has been checked; null before the first check. */
+  cursor: z.string().nullable(),
+  deposited: z.boolean(),
+  /**
+   * A look through the signatures newer than `cursor` that has not finished: it began at `top`,
+   * and everything from `top` down to `resume` has been checked. When it finishes `top` becomes
+   * the cursor.
+   */
+  scan: z.object({ top: z.string(), resume: z.string() }).optional(),
+});
+
+export type DepositProgress = z.infer<typeof depositSchema>;
 
 const creditKey = (wallet: string, market: string, sequence: number): string =>
   `${wallet}|${market}|${sequence}`;
@@ -51,6 +65,8 @@ export class QuestState {
   private readonly secretsFile: JsonFile<{ secrets: StoredSecret[] }>;
   private readonly creditsFile: JsonFile<{ credits: z.infer<typeof creditSchema>[] }>;
   private readonly awardsFile: JsonFile<{ awards: Award[] }>;
+  private readonly depositsFile: JsonFile<{ deposits: DepositProgress[] }>;
+  private readonly deposits = new Map<string, DepositProgress>();
   private readonly devices = new Map<string, Device>();
   private readonly secrets = new Map<string, StoredSecret>();
   private credits: Credit[];
@@ -79,6 +95,14 @@ export class QuestState {
       z.object({ awards: z.array(awardSchema) }),
       () => ({ awards: [] }),
     );
+    this.depositsFile = new JsonFile(
+      join(folder, "deposits.json"),
+      z.object({ deposits: z.array(depositSchema) }),
+      () => ({ deposits: [] }),
+    );
+    for (const progress of this.depositsFile.load().deposits) {
+      this.deposits.set(progress.wallet, progress);
+    }
     for (const device of this.devicesFile.load().devices)
       this.devices.set(device.deviceKey, device);
     for (const secret of this.secretsFile.load().secrets) this.secrets.set(secret.secret, secret);
@@ -105,6 +129,32 @@ export class QuestState {
       this.devices.delete(oldest.deviceKey);
     }
     return this.saveDevices();
+  }
+
+  hasActiveDevice(wallet: string, nowMs: number): boolean {
+    return [...this.devices.values()].some(
+      (device) => device.wallet === wallet && device.untilMs > nowMs,
+    );
+  }
+
+  walletsWithActiveDevice(nowMs: number): string[] {
+    const wallets = [...this.devices.values()]
+      .filter((device) => device.untilMs > nowMs)
+      .map((device) => device.wallet);
+    return [...new Set(wallets)].sort();
+  }
+
+  deposit(wallet: string): DepositProgress | undefined {
+    return this.deposits.get(wallet);
+  }
+
+  depositedWallets(): string[] {
+    return [...this.deposits.values()].filter((entry) => entry.deposited).map((e) => e.wallet);
+  }
+
+  setDeposit(progress: DepositProgress): Promise<void> {
+    this.deposits.set(progress.wallet, progress);
+    return this.depositsFile.save({ deposits: [...this.deposits.values()] });
   }
 
   removeDevice(deviceKey: string): boolean {

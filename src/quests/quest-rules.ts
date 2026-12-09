@@ -1,4 +1,4 @@
-export type QuestKind = "getStarted" | "threeDays" | "streak";
+export type QuestKind = "getStarted" | "threeDays" | "streak" | "firstDeposit";
 
 /** One fill credited to one wallet. The order is the sha256 of its secret, in hex. */
 export interface Credit {
@@ -50,6 +50,10 @@ export interface QuestStanding {
   /** The quest week of the credit that was just made. */
   week: number;
   seatOpened: boolean;
+  /** The wallet has an active quest device. */
+  deviceActive: boolean;
+  /** The wallet itself made a qualifying deposit, before or after it opted in. */
+  depositConfirmed: boolean;
 }
 
 /** The quests that this wallet has just completed and not been awarded yet. */
@@ -58,6 +62,8 @@ export const questsCompleted = ({
   awards,
   week,
   seatOpened,
+  deviceActive,
+  depositConfirmed,
 }: QuestStanding): { quest: QuestKind; week: number }[] => {
   const awarded = (quest: QuestKind, atWeek?: number): boolean =>
     awards.some(
@@ -69,6 +75,9 @@ export const questsCompleted = ({
 
   if (!awarded("getStarted") && seatOpened && largestOrderTotal(credits) >= GET_STARTED_ORDER_MIN) {
     completed.push({ quest: "getStarted", week });
+  }
+  if (!awarded("firstDeposit") && deviceActive && depositConfirmed) {
+    completed.push({ quest: "firstDeposit", week });
   }
   if (!weekDone(week)) return completed;
 
