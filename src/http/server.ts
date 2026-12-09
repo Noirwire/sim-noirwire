@@ -8,6 +8,7 @@ import type { AppContext } from "./context.js";
 import { RateLimiter, SocketLimiter } from "./rate-limit.js";
 import { registerCandlesRoute } from "./routes/candles.js";
 import { registerDevTradingRoutes } from "./routes/dev-trading.js";
+import { registerDepositSponsorRoutes } from "./routes/deposit-sponsor.js";
 import { registerFundRoute } from "./routes/fund.js";
 import { registerRollupFundRoutes } from "./routes/fund-rollup.js";
 import { registerOpenRoutes } from "./routes/open-rollup.js";
@@ -83,6 +84,7 @@ export const buildServer = async (ctx: AppContext): Promise<FastifyInstance> => 
       if (ctx.openDesk) registerOpenRoutes(app, ctx, ctx.openDesk);
     } else if (ctx.fundDesk) registerRollupFundRoutes(app, ctx, ctx.fundDesk);
     else registerFundRoute(app, ctx);
+    registerDepositSponsorRoutes(app, ctx);
   }
   if (servesMarketData(role)) {
     registerStreamRoute(

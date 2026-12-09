@@ -35,6 +35,7 @@ const KEEPER_SETTINGS = [
   "KEEPER_HEARTBEAT_SECRETS_FILE",
 ];
 const GATE_KEY_SETTINGS = ["GATE_SECRET_KEY", "GATE_SECRET_KEY_FILE"];
+const DEPOSIT_SPONSOR_KEY_SETTINGS = ["DEPOSIT_SPONSOR_SECRET_KEY_FILE"];
 const FAUCET_KEY_SETTINGS = ["FAUCET_SECRET_KEY", "FAUCET_SECRET_KEY_FILE"];
 const MAKER_SEED_SETTINGS = ["BOT_TRADER_SEEDS", "BOT_TRADER_SEEDS_FILE"];
 const GATE_RULE_SETTINGS = ["GATE_INVITES_FILE", "GATE_OPEN"];
@@ -56,6 +57,11 @@ const REFUSALS: Refusal[] = [
     roles: ["maker", "data"],
     names: GATE_KEY_SETTINGS,
     why: "this role never holds the gate key",
+  },
+  {
+    roles: ["maker", "data"],
+    names: DEPOSIT_SPONSOR_KEY_SETTINGS,
+    why: "this role never holds the deposit sponsor key",
   },
   {
     roles: ["gate", "data"],

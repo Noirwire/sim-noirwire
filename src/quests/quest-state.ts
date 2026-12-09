@@ -52,9 +52,18 @@ const depositSchema = z.object({
    * the cursor.
    */
   scan: z.object({ top: z.string(), resume: z.string() }).optional(),
+  /** The deposit keys this wallet's sponsored FUND transactions named, whose deposits are still to be found. */
+  leads: z.array(z.object({ key: z.string(), slot: z.number().int() })).optional(),
 });
 
 export type DepositProgress = z.infer<typeof depositSchema>;
+
+const KEY_RECORD_PREFIX = "key|";
+
+/** The name a deposit key's progress is kept under: apart from any wallet's, and never one that earns anything. */
+export const keyRecordName = (key: string): string => `${KEY_RECORD_PREFIX}${key}`;
+
+const isKeyRecord = (name: string): boolean => name.startsWith(KEY_RECORD_PREFIX);
 
 const creditKey = (wallet: string, market: string, sequence: number): string =>
   `${wallet}|${market}|${sequence}`;
@@ -149,7 +158,9 @@ export class QuestState {
   }
 
   depositedWallets(): string[] {
-    return [...this.deposits.values()].filter((entry) => entry.deposited).map((e) => e.wallet);
+    return [...this.deposits.values()]
+      .filter((entry) => entry.deposited && !isKeyRecord(entry.wallet))
+      .map((e) => e.wallet);
   }
 
   setDeposit(progress: DepositProgress): Promise<void> {

@@ -28,13 +28,13 @@ the caveats before quoting a number.
 ## Method
 
 `scripts/loadtest-rollup.ts` (`make loadtest VENUE=rollup`). Each trader is an ordinary
-account with its own seat, private view and one-time order keys, opened and funded with
+account with its own seat, private view and order keys from a reused pool, opened and funded with
 5,000 nUSD by the same open-and-deposit transaction the service's fund routes build
 (for these runs signed directly with the gate and faucet keys, `--open keys`, so the
 running service was not disturbed). Each trader sends immediate-or-cancel orders on
 `NSOL-PERP`, 1% through the mark so they cross the maker's quotes, a little over the
 1 nUSD minimum each, with the client's 5 second expiry. Every order is its own
-transaction: a fresh one-time key, secret and id. One step is 120 seconds.
+transaction: an order key from the pool, a fresh secret and id. One step is 120 seconds.
 
 "Send to result" is the client's own timing, from sending the transaction to its result
 showing in the trader's private view. "Late" is a result that took more than one second.

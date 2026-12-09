@@ -16,7 +16,10 @@ import {
   ORDER_TYPE,
   OrderInvalid,
   OrderKeyManager,
+  OrderKeysRecovering,
   OutcomeUnknown,
+  REUSE_COOLDOWN_MS,
+  parseOrderKeyCheckpoint,
   RESULT_STATUS,
   SIDE,
   TraderClient,
@@ -92,6 +95,7 @@ export const DAILY_SEAT_LIMIT_ERROR = 6137;
 export const FIRST_TRADER_SEAT = INSURANCE_SEAT + 1;
 
 const ORDER_KEY_SEARCH_WINDOW = 4_096;
+const ORDER_KEYS_PER_VIEW = 4;
 const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const LIQUIDATE_UP_TO_LOTS = 1_000_000_000n;
 /** The most takeovers one range liquidation makes before it ends; the sweep carries on from where it stopped. */
@@ -345,9 +349,31 @@ export class Program {
   readonly programId: PublicKey;
   private readonly instructions: Instructions;
 
-  constructor(programId: string) {
+  /**
+   * `sleep` and `say` are what a key reset waits and reports with; tests replace them so a
+   * reset does not take a real cooldown.
+   */
+  constructor(
+    programId: string,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) =>
+      new Promise((resolve) => setTimeout(resolve, ms)),
+    private readonly say: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
+  ) {
     this.programId = new PublicKey(programId);
     this.instructions = new Instructions(this.programId);
+  }
+
+  /**
+   * Indices 0 to 3 of the owner's seed are the busiest keys of the pool, so an instruction one of
+   * them signed in the last cooldown could still run once they are live again. A reset therefore
+   * waits one cooldown, counted from the moment it was decided, before it sends anything.
+   */
+  private async waitOutCooldown(owner: Keypair): Promise<void> {
+    this.say(
+      `sim-noirwire: resetting the order keys of ${owner.publicKey.toBase58()}; ` +
+        `trading resumes in about ${Math.round(REUSE_COOLDOWN_MS / 1000)} s`,
+    );
+    await this.sleep(REUSE_COOLDOWN_MS);
   }
 
   private reader(connection: Connection): MarketReader {
@@ -592,13 +618,15 @@ export class Program {
     const seed = orderKeySeedOf(owner);
     let keys = checkpoint ? restoredKeys(seed, account.data, checkpoint) : null;
     if (!keys) {
-      keys = OrderKeyManager.fresh(seed);
-      if (keyReset === "refuse") {
-        if (!viewHoldsKeys(account.data, keys.publicKeys)) {
-          throw new KeyCheckpointRequired(owner.publicKey.toBase58(), checkpoint !== undefined);
-        }
+      const first = OrderKeyManager.fresh(seed);
+      if (viewHoldsKeys(account.data, first.publicKeys)) {
+        keys = keysWithoutHistory(seed, account.data);
+      } else if (keyReset === "refuse") {
+        throw new KeyCheckpointRequired(owner.publicKey.toBase58(), checkpoint !== undefined);
       } else {
-        await this.sendNewOrderKeys(connection, owner, keys);
+        await this.waitOutCooldown(owner);
+        await this.sendNewOrderKeys(connection, owner, first);
+        keys = first;
       }
     }
     return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life);
@@ -641,6 +669,7 @@ export class Program {
       this.instructions.addresses.view(owner.publicKey),
     );
     if (!account) return null;
+    await this.waitOutCooldown(owner);
     const keys = OrderKeyManager.fresh(orderKeySeedOf(owner));
     await this.sendNewOrderKeys(connection, owner, keys);
     return keys.checkpoint;
@@ -733,6 +762,24 @@ const viewHoldsKeys = (viewData: Buffer, keys: PublicKey[]): boolean => {
   }
 };
 
+/** The saved checkpoints that are well formed, cooling included; a malformed one is dropped, which starts that bot from the fail-safe path. */
+export const readKeyCheckpoints = (saved: unknown): Record<string, KeyCheckpoint> => {
+  const kept: Record<string, KeyCheckpoint> = {};
+  if (typeof saved !== "object" || saved === null) return kept;
+  for (const [owner, value] of Object.entries(saved)) {
+    const parsed = parseOrderKeyCheckpoint(value);
+    if (parsed) kept[owner] = parsed;
+  }
+  return kept;
+};
+
+/**
+ * Keys the view already holds with nothing known of the pool around them: a key above them may
+ * have signed seconds ago, so the manager recovers for one cooldown before its first `take`.
+ */
+const keysWithoutHistory = (seed: Uint8Array, viewData: Buffer): OrderKeyManager =>
+  OrderKeyManager.fromView(seed, decodeView(viewData), ORDER_KEYS_PER_VIEW);
+
 /** Null when the view's keys are not where the checkpoint says, nor within reach of it. */
 const restoredKeys = (
   seed: Uint8Array,
@@ -755,7 +802,7 @@ const nativeSocket = globalSocket();
  */
 const BOT_VIEW_SOCKETS = nativeSocket && backedOffSockets(nativeSocket);
 
-/** One trader: signs in as its owner, trades with one-time order keys, reads its own view. */
+/** One trader: signs in as its owner, trades with order keys from a reused pool, reads its own view. */
 export class ProgramTrader {
   private client: TraderClient;
   private signInAgain = false;
@@ -859,6 +906,7 @@ export class ProgramTrader {
       const answered =
         error instanceof TransactionFailed ||
         error instanceof OrderInvalid ||
+        error instanceof OrderKeysRecovering ||
         error instanceof OutcomeUnknown;
       if (!answered) this.signInAgain = true;
       throw error;
@@ -931,6 +979,7 @@ export class ProgramTrader {
           error.settled.then((result) => (result ? placedAs(result, result) : EXPIRED)),
         );
       }
+      if (error instanceof OrderKeysRecovering) return EXPIRED;
       if (error instanceof OrderInvalid) {
         return { status: "invalid", ...NOTHING_PLACED, reason: error.reason };
       }
@@ -1019,7 +1068,7 @@ export class ProgramTrader {
         stopped: sweepStopOf(result.status),
       };
     }).catch((error: unknown) => {
-      if (error instanceof TransactionFailed) return null;
+      if (error instanceof TransactionFailed || error instanceof OrderKeysRecovering) return null;
       throw error;
     });
   }

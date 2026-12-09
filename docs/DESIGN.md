@@ -143,7 +143,21 @@ fill's own time:
   most 20 wallets that have a device and no award yet. It keeps, in `deposits.json`, the newest
   signature it has checked per wallet and whether a deposit was found, so a signature is fetched
   once. An RPC error awards nothing and is tried again on the next sweep. The completion goes
-  through the outbox like Get started (retried hourly for up to 30 days).
+  through the outbox like Get started (retried hourly for up to 30 days). With
+  `DEPOSIT_SPONSOR_SECRET_KEY_FILE` set the quest also counts a sponsored deposit (see README,
+  "Sponsored deposits"), in two steps that both must be found. First, a successful transaction of
+  the wallet whose fee payer is this service's own deposit sponsor (the public key of that file),
+  with a USDC `TransferChecked` (six decimals) of at least 10 USDC out of the wallet's own token
+  account, authorised by the wallet, into the token account of the key the transaction's own
+  account creation names (paid by the sponsor or by the wallet) and that signed the transaction
+  too: a token account the transaction names no wallet for is nobody's key. That moves money to the key and nothing more, so, second, the
+  key must then have made a gasless deposit of its own (the shape above, with the key as owner) of
+  at least 10 USDC, in a later slot than the earliest such FUND transaction. The service follows at most three keys per wallet and reads each key's
+  signatures the same bounded, resumable way, with a share of the sweep's budget so one busy key
+  cannot hold it up, and 25 of each sweep's 100 transactions are kept for keys already known
+  while any wallet has one, so a long wallet history cannot leave them nothing. A key takes at
+  most 5 of that reserve per sweep, and each sweep starts where the last stopped among the known
+  keys, so every one is reached in turn. The quest needs `QUEST_DEPOSIT_SPONSOR` set for this route too.
 - Trade on 3 days, once per quest week: at least 10 dollars credited on each of three UTC days.
 - 4 weeks in a row, once per run: Trade on 3 days in four consecutive quest weeks. After it is
   pushed the run starts again from zero; a missed week resets it.

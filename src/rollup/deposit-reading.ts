@@ -33,6 +33,10 @@ export interface ChainTransaction {
   /** The first account of the transaction: who paid its fee. */
   feePayer: string;
   instructions: ChainInstruction[];
+  /** The slot the transaction landed in. */
+  slot?: number;
+  /** The accounts that signed it. */
+  signers?: string[];
 }
 
 /** The shuttle account a gasless transfer of `owner`'s `mint` with the shuttle number `shuttleId` is made through. */
@@ -83,4 +87,95 @@ export const gaslessDepositBy = (
       bytes.readBigUInt64LE(AMOUNT_AT) >= FIRST_DEPOSIT_MIN_ATOMS
     );
   });
+};
+
+const TOKEN_TRANSFER_CHECKED = 12;
+const TOKEN_TRANSFER_CHECKED_BYTES = 10;
+const TOKEN_TRANSFER_CHECKED_ACCOUNTS = 4;
+const USDC_DECIMALS = 6;
+const TRANSFER_SOURCE_AT = 0;
+const TRANSFER_MINT_AT = 1;
+const TRANSFER_DESTINATION_AT = 2;
+const TRANSFER_AUTHORITY_AT = 3;
+
+/**
+ * Whether the transaction is a gasless deposit of the key that landed in a later slot than
+ * `afterSlot`, the slot of the FUND transaction that sent the key its USDC. A deposit the key made
+ * before that, or in the same slot, is not what the FUND transaction paid for; a transaction that
+ * does not say its slot cannot be placed and does not count.
+ */
+export const keyDepositAfter = (
+  gaslessSponsor: string,
+  mint: string,
+  key: string,
+  transaction: ChainTransaction,
+  afterSlot: number,
+): boolean =>
+  transaction.slot !== undefined &&
+  transaction.slot > afterSlot &&
+  gaslessDepositBy(gaslessSponsor, mint, key, transaction);
+
+const CREATE_IDEMPOTENT = 1;
+const CREATE_ACCOUNTS = 6;
+const CREATE_PAYER_AT = 0;
+const CREATE_ACCOUNT_AT = 1;
+const CREATE_WALLET_AT = 2;
+const CREATE_MINT_AT = 3;
+
+/**
+ * The deposit key of a sponsored FUND transaction of this wallet, or null: it succeeded, this
+ * service's own deposit sponsor paid its fee, and it holds a USDC TransferChecked (six decimals)
+ * of at least ten USDC out of the wallet's own token account, authorised by the wallet, into the
+ * token account of a key. The key is only ever the wallet the transaction's own account creation
+ * names (paid by the sponsor or by the wallet), who signed the transaction too, whose token account is exactly the destination:
+ * a token account the transaction does not name a wallet for is nobody's key. A FUND transaction
+ * only moves the USDC to the key, so on its own it is not yet a deposit. The slot it landed in is
+ * returned too, because the key's deposit must come after it.
+ */
+export const sponsoredFundBy = (
+  sponsor: string,
+  mint: string,
+  wallet: string,
+  transaction: ChainTransaction,
+): { key: string; slot: number } | null => {
+  if (!transaction.succeeded || transaction.feePayer !== sponsor) return null;
+  const { slot } = transaction;
+  if (slot === undefined) return null;
+  const mintKey = new PublicKey(mint);
+  const walletTokenAccount = tokenAccountOf(new PublicKey(wallet), mintKey).toBase58();
+  /** The key whose token account `destination` is, named by the account creation. */
+  const keyOf = (destination: string): string | null => {
+    const key = transaction.instructions.find(
+      ({ programId, accounts, data }) =>
+        programId === ASSOCIATED_TOKEN_PROGRAM.toBase58() &&
+        data.length === 1 &&
+        data[0] === CREATE_IDEMPOTENT &&
+        accounts.length === CREATE_ACCOUNTS &&
+        (accounts[CREATE_PAYER_AT] === sponsor || accounts[CREATE_PAYER_AT] === wallet) &&
+        accounts[CREATE_MINT_AT] === mint &&
+        accounts[CREATE_ACCOUNT_AT] === destination,
+    )?.accounts[CREATE_WALLET_AT];
+    if (!key || key === wallet || key === sponsor) return null;
+    if (!transaction.signers?.includes(key)) return null;
+    return tokenAccountOf(new PublicKey(key), mintKey).toBase58() === destination ? key : null;
+  };
+  for (const { programId, accounts, data } of transaction.instructions) {
+    if (programId !== TOKEN_PROGRAM.toBase58()) continue;
+    if (data.length !== TOKEN_TRANSFER_CHECKED_BYTES || data[0] !== TOKEN_TRANSFER_CHECKED) {
+      continue;
+    }
+    if (data[TOKEN_TRANSFER_CHECKED_BYTES - 1] !== USDC_DECIMALS) continue;
+    if (accounts.length !== TOKEN_TRANSFER_CHECKED_ACCOUNTS) continue;
+    if (
+      accounts[TRANSFER_SOURCE_AT] !== walletTokenAccount ||
+      accounts[TRANSFER_MINT_AT] !== mint ||
+      accounts[TRANSFER_AUTHORITY_AT] !== wallet ||
+      Buffer.from(data).readBigUInt64LE(1) < FIRST_DEPOSIT_MIN_ATOMS
+    ) {
+      continue;
+    }
+    const key = keyOf(accounts[TRANSFER_DESTINATION_AT]);
+    if (key !== null) return { key, slot };
+  }
+  return null;
 };

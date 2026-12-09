@@ -64,6 +64,11 @@ export const solanaDepositChain = (connection: Connection): DepositChain => ({
     return {
       succeeded: true,
       feePayer: address(0),
+      slot: found.slot,
+      signers: Array.from(
+        { length: found.transaction.message.header.numRequiredSignatures },
+        (_, at) => address(at),
+      ),
       instructions: found.transaction.message.compiledInstructions.map((instruction) => ({
         programId: address(instruction.programIdIndex),
         accounts: instruction.accountKeyIndexes.map(address),
