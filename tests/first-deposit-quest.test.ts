@@ -30,7 +30,7 @@ import {
 } from "./quest-helpers.js";
 
 const DEPOSIT_QUEST_ID = "301";
-const TEN_USDC = 10_000_000n;
+const NINE_USDC = 9_000_000n;
 const SPONSOR = Keypair.generate().publicKey.toBase58();
 const MINT = Keypair.generate().publicKey.toBase58();
 const EPHEMERAL_TOKEN_PROGRAM = "SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2";
@@ -120,46 +120,48 @@ describe("what counts as a first deposit", () => {
   const counts = (transaction: ChainTransaction): boolean =>
     gaslessDepositBy(SPONSOR, MINT, wallet, transaction);
 
-  it("takes a gasless deposit of ten USDC or more out of the wallet", () => {
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC))).toBe(true);
+  it("takes a gasless deposit of nine USDC or more out of the wallet", () => {
+    expect(counts(depositTransaction(wallet, wallet, 9_000_000n))).toBe(true);
+    expect(counts(depositTransaction(wallet, wallet, 8_999_999n))).toBe(false);
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC))).toBe(true);
     expect(counts(depositTransaction(wallet, wallet, 250_000_000n))).toBe(true);
   });
 
-  it("refuses a deposit under ten USDC", () => {
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC - 1n))).toBe(false);
+  it("refuses a deposit under nine USDC", () => {
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC - 1n))).toBe(false);
   });
 
   it("refuses a gasless withdrawal", () => {
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC, { withdrawal: true }))).toBe(false);
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC, { withdrawal: true }))).toBe(false);
   });
 
   it("refuses a fee paid by someone other than the sponsor", () => {
     const other = Keypair.generate().publicKey.toBase58();
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC, { feePayer: other }))).toBe(false);
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC, { feePayer: other }))).toBe(false);
   });
 
   it("refuses a shuttle derived for another owner", () => {
     const stranger = newPerson().wallet.key;
-    expect(counts(depositTransaction(wallet, stranger, TEN_USDC))).toBe(false);
+    expect(counts(depositTransaction(wallet, stranger, NINE_USDC))).toBe(false);
   });
 
   it("refuses another wallet's deposit", () => {
     const stranger = newPerson().wallet.key;
-    expect(counts(depositTransaction(stranger, stranger, TEN_USDC))).toBe(false);
+    expect(counts(depositTransaction(stranger, stranger, NINE_USDC))).toBe(false);
   });
 
   it("refuses another mint", () => {
     const other = Keypair.generate().publicKey.toBase58();
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC, { mint: other }))).toBe(false);
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC, { mint: other }))).toBe(false);
   });
 
   it("refuses a transaction that failed", () => {
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC, { succeeded: false }))).toBe(false);
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC, { succeeded: false }))).toBe(false);
   });
 
   it("refuses the same instruction of another program", () => {
     const other = Keypair.generate().publicKey.toBase58();
-    expect(counts(depositTransaction(wallet, wallet, TEN_USDC, { program: other }))).toBe(false);
+    expect(counts(depositTransaction(wallet, wallet, NINE_USDC, { program: other }))).toBe(false);
   });
 });
 
@@ -259,7 +261,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
 
     await service.sweepDeposits();
     await service.idle();
@@ -279,7 +281,7 @@ describe("the first deposit quest", () => {
     await service.idle();
     expect(r.push.calls).toHaveLength(0);
 
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     await service.sweepDeposits();
     await service.idle();
     expect(r.push.pushesOf(DEPOSIT_QUEST_ID)).toHaveLength(1);
@@ -291,10 +293,10 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     await switchOn(service, r.clock, person);
     await service.idle();
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     await service.sweepDeposits();
     await service.idle();
     r.clock.advance(8 * DAY_MS);
@@ -305,16 +307,16 @@ describe("the first deposit quest", () => {
     expect(r.push.pushesOf(DEPOSIT_QUEST_ID)).toHaveLength(1);
   });
 
-  it("is not done for a deposit under ten USDC, a withdrawal, another shuttle owner's or a failed one", async () => {
+  it("is not done for a deposit under nine USDC, a withdrawal, another shuttle owner's or a failed one", async () => {
     const r = depositRig();
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
     const stranger = newPerson().wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC - 1n));
-    r.chain.add(wallet, depositTransaction(wallet, stranger, TEN_USDC));
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC, { succeeded: false }));
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC, { withdrawal: true }));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC - 1n));
+    r.chain.add(wallet, depositTransaction(wallet, stranger, NINE_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC, { succeeded: false }));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC, { withdrawal: true }));
     await switchOn(service, r.clock, person);
     await service.sweepDeposits();
     await service.idle();
@@ -326,8 +328,8 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC, { succeeded: false }));
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC - 1n));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC, { succeeded: false }));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC - 1n));
     await switchOn(service, r.clock, person);
     await service.idle();
     expect(r.chain.fetched).toEqual(["sig-2"]);
@@ -335,7 +337,7 @@ describe("the first deposit quest", () => {
     await service.sweepDeposits();
     expect(r.chain.fetched).toEqual(["sig-2"]);
 
-    const found = r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    const found = r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     await service.sweepDeposits();
     await service.idle();
     expect(r.chain.fetched).toEqual(["sig-2", found]);
@@ -347,7 +349,7 @@ describe("the first deposit quest", () => {
     const r = depositRig(folder);
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC - 1n));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC - 1n));
     const first = r.open();
     await switchOn(first, r.clock, person);
     await first.idle();
@@ -361,7 +363,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     r.chain.down = true;
     await switchOn(service, r.clock, person);
     await service.sweepDeposits();
@@ -380,7 +382,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     for (let at = 0; at < 2.5 * MAX_TRANSACTIONS_PER_SWEEP; at += 1) {
       r.chain.add(wallet, depositTransaction(wallet, wallet, 1n));
     }
@@ -404,8 +406,8 @@ describe("the first deposit quest", () => {
     const r = depositRig(folder);
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
-    const failed = depositTransaction(wallet, wallet, TEN_USDC, { succeeded: false });
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
+    const failed = depositTransaction(wallet, wallet, NINE_USDC, { succeeded: false });
     for (let at = 0; at < 1_150; at += 1) r.chain.add(wallet, failed);
     const first = r.open();
     await switchOn(first, r.clock, person);
@@ -444,7 +446,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     r.push.answerWith(503);
     await switchOn(service, r.clock, person);
     await service.idle();
@@ -466,7 +468,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     await switchOn(service, r.clock, person);
     await service.idle();
     expect(r.push.pushesOf(DEPOSIT_QUEST_ID)).toHaveLength(1);
@@ -486,7 +488,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     r.push.answerWith(503);
     await switchOn(service, r.clock, person);
     await service.idle();
@@ -510,7 +512,7 @@ describe("the first deposit quest", () => {
     const r = depositRig(folder);
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     const awardSavedAtSend: boolean[] = [];
     const sending = r.push.fetch;
     r.push.fetch = ((url: unknown, init?: RequestInit) => {
@@ -558,7 +560,7 @@ describe("the first deposit quest", () => {
     const r = depositRig(folder);
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     const awardSavedAtSend: boolean[] = [];
     const sending = r.push.fetch;
     r.push.fetch = ((url: unknown, init?: RequestInit) => {
@@ -606,7 +608,7 @@ describe("the first deposit quest", () => {
     const r = depositRig(folder);
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     const awardSavedAtSend: boolean[] = [];
     const sending = r.push.fetch;
     r.push.fetch = ((url: unknown, init?: RequestInit) => {
@@ -652,7 +654,7 @@ describe("the first deposit quest", () => {
     const service = r.open();
     const person = newPerson();
     const wallet = person.wallet.key;
-    r.chain.add(wallet, depositTransaction(wallet, wallet, TEN_USDC));
+    r.chain.add(wallet, depositTransaction(wallet, wallet, NINE_USDC));
     r.push.answerWith(503);
     await switchOn(service, r.clock, person);
     await service.idle();
@@ -689,7 +691,7 @@ describe("the first deposit quest", () => {
     const person = newPerson();
     r.chain.add(
       person.wallet.key,
-      depositTransaction(person.wallet.key, person.wallet.key, TEN_USDC),
+      depositTransaction(person.wallet.key, person.wallet.key, NINE_USDC),
     );
     await switchOn(service, r.clock, person);
     await service.sweepDeposits();

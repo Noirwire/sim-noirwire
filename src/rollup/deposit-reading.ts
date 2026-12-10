@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-/** Ten USDC, in atoms: six decimals. */
-export const FIRST_DEPOSIT_MIN_ATOMS = 10_000_000n;
+/** Nine USDC, in atoms: six decimals. */
+export const FIRST_DEPOSIT_MIN_ATOMS = 9_000_000n;
 
 const EPHEMERAL_TOKEN_PROGRAM = "SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2";
 const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
@@ -56,7 +56,7 @@ const tokenAccountOf = (owner: PublicKey, mint: PublicKey): PublicKey =>
   )[0];
 
 /**
- * Whether the transaction is one gasless deposit of at least ten USDC from this wallet: it
+ * Whether the transaction is one gasless deposit of at least nine USDC from this wallet: it
  * succeeded, the fee service's sponsor paid its fee, and it holds the ephemeral token program's
  * deposit setup (not the withdrawal's) in which the wallet signs as owner, the shuttle is the
  * one derived for that owner, the mint and the shuttle number in the instruction, and the tokens
@@ -125,7 +125,7 @@ const CREATE_MINT_AT = 3;
 /**
  * The deposit key of a sponsored FUND transaction of this wallet, or null: it succeeded, this
  * service's own deposit sponsor paid its fee, and it holds a USDC TransferChecked (six decimals)
- * of at least ten USDC out of the wallet's own token account, authorised by the wallet, into the
+ * of at least nine USDC out of the wallet's own token account, authorised by the wallet, into the
  * token account of a key. The key is only ever the wallet the transaction's own account creation
  * names (paid by the sponsor or by the wallet), who signed the transaction too, whose token account is exactly the destination:
  * a token account the transaction does not name a wallet for is nobody's key. A FUND transaction
