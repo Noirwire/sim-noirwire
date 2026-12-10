@@ -135,7 +135,7 @@ fill's own time:
   transaction the sponsor paid the fee of, holding the ephemeral token program's deposit setup
   (instruction 24; a withdrawal is 26) with the wallet as owner, a shuttle derived for that owner,
   the deployment's USDC mint and the shuttle number in the instruction, and the tokens taken from
-  the wallet's own USDC token account, for at least 10 USDC (10,000,000 atoms). The deposit into
+  the wallet's own USDC token account, for at least 9 USDC (9,000,000 atoms). The deposit into
   the seat itself happens in the private rollup, which the service cannot read, so the base layer
   transaction that starts it is what is recognised. A withdrawal, another fee payer, another
   owner's shuttle, another mint, a failed transaction or a smaller amount does not count. The service reads the
@@ -147,12 +147,12 @@ fill's own time:
   `DEPOSIT_SPONSOR_SECRET_KEY_FILE` set the quest also counts a sponsored deposit (see README,
   "Sponsored deposits"), in two steps that both must be found. First, a successful transaction of
   the wallet whose fee payer is this service's own deposit sponsor (the public key of that file),
-  with a USDC `TransferChecked` (six decimals) of at least 10 USDC out of the wallet's own token
+  with a USDC `TransferChecked` (six decimals) of at least 9 USDC out of the wallet's own token
   account, authorised by the wallet, into the token account of the key the transaction's own
   account creation names (paid by the sponsor or by the wallet) and that signed the transaction
   too: a token account the transaction names no wallet for is nobody's key. That moves money to the key and nothing more, so, second, the
   key must then have made a gasless deposit of its own (the shape above, with the key as owner) of
-  at least 10 USDC, in a later slot than the earliest such FUND transaction. The service follows at most three keys per wallet and reads each key's
+  at least 9 USDC, in a later slot than the earliest such FUND transaction. The service follows at most three keys per wallet and reads each key's
   signatures the same bounded, resumable way, with a share of the sweep's budget so one busy key
   cannot hold it up, and 25 of each sweep's 100 transactions are kept for keys already known
   while any wallet has one, so a long wallet history cannot leave them nothing. A key takes at

@@ -28,7 +28,7 @@ import {
 } from "./deposit-sponsor-helpers.js";
 
 const MINT = USDC_MINT.toBase58();
-const TEN_USDC = 10_000_000n;
+const NINE_USDC = 9_000_000n;
 const GASLESS_SPONSOR = Keypair.generate().publicKey.toBase58();
 const EPHEMERAL_TOKEN_PROGRAM = "SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2";
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -41,7 +41,7 @@ const LATER_SLOT = 200;
 const landed = (
   rig = newRig(),
   {
-    amount = TEN_USDC,
+    amount = NINE_USDC,
     assertions = false,
     signers = [rig.sponsor, rig.owner],
     shape = "create" as "create" | "plain",
@@ -102,7 +102,7 @@ describe("the FUND transaction the quest follows to a deposit key", () => {
   const walletOf = (rig: ReturnType<typeof newRig>) => rig.owner.publicKey.toBase58();
   const keyOf = (rig: ReturnType<typeof newRig>) => rig.key.publicKey.toBase58();
 
-  it("names the key, and the slot, of a landed FUND of ten USDC or more, paid by either party, with or without assertions", () => {
+  it("names the key, and the slot, of a landed FUND of nine USDC or more, paid by either party, with or without assertions", () => {
     const rig = newRig();
     const expected = { key: keyOf(rig), slot: FUND_SLOT };
     const found = (transaction: ChainTransaction) =>
@@ -152,7 +152,7 @@ describe("the FUND transaction the quest follows to a deposit key", () => {
             usdcAccountOf(rig.owner.publicKey),
             usdcAccountOf(victim.publicKey),
             rig.owner.publicKey,
-            TEN_USDC,
+            NINE_USDC,
           ),
           fee,
         ],
@@ -179,7 +179,7 @@ describe("the FUND transaction the quest follows to a deposit key", () => {
             usdcAccountOf(rig.owner.publicKey),
             usdcAccountOf(victim.publicKey),
             rig.owner.publicKey,
-            TEN_USDC,
+            NINE_USDC,
           ),
           fee,
         ],
@@ -192,11 +192,18 @@ describe("the FUND transaction the quest follows to a deposit key", () => {
     expect(sponsoredFundBy(sponsorOf(rig), MINT, walletOf(rig), mismatched)).toBeNull();
   });
 
-  it("refuses a deposit under ten USDC", () => {
+  it("refuses a deposit under nine USDC", () => {
     const rig = newRig();
 
     expect(
-      sponsoredFundBy(sponsorOf(rig), MINT, walletOf(rig), landed(rig, { amount: TEN_USDC - 1n })),
+      sponsoredFundBy(sponsorOf(rig), MINT, walletOf(rig), landed(rig, { amount: 9_000_000n })),
+    ).not.toBeNull();
+    expect(
+      sponsoredFundBy(sponsorOf(rig), MINT, walletOf(rig), landed(rig, { amount: 8_999_999n })),
+    ).toBeNull();
+
+    expect(
+      sponsoredFundBy(sponsorOf(rig), MINT, walletOf(rig), landed(rig, { amount: NINE_USDC - 1n })),
     ).toBeNull();
   });
 
@@ -226,7 +233,7 @@ describe("the FUND transaction the quest follows to a deposit key", () => {
             usdcAccountOf(rig.owner.publicKey),
             usdcAccountOf(rig.key.publicKey),
             stranger.publicKey,
-            TEN_USDC,
+            NINE_USDC,
           ),
         ],
         rig.sponsor.publicKey,
@@ -304,12 +311,12 @@ describe("the first deposit quest through this service's own deposit sponsor", (
     expect(state.depositedWallets()).toEqual([]);
   });
 
-  it("is earned once the key has made a gasless deposit of ten USDC or more after the FUND", async () => {
+  it("is earned once the key has made a gasless deposit of nine USDC or more after the FUND", async () => {
     const { rig, chain, state, checker, wallet, key } = checkerRig();
     chain.add(wallet, landed(rig));
     expect(await checker.check([wallet])).toEqual([]);
 
-    chain.add(key, gaslessDeposit(key, TEN_USDC));
+    chain.add(key, gaslessDeposit(key, NINE_USDC));
 
     expect(await checker.check([wallet])).toEqual([wallet]);
     expect(state.depositedWallets()).toEqual([wallet]);
@@ -317,7 +324,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
 
   it("is earned when the key's deposit came before the wallet was first looked at", async () => {
     const { rig, chain, checker, wallet, key } = checkerRig();
-    chain.add(key, gaslessDeposit(key, TEN_USDC));
+    chain.add(key, gaslessDeposit(key, NINE_USDC));
     chain.add(wallet, landed(rig));
 
     expect(await checker.check([wallet])).toEqual([wallet]);
@@ -328,7 +335,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
     chain.add(wallet, landed(rig, { shape: "plain" }));
     expect(await checker.check([wallet])).toEqual([]);
 
-    chain.add(key, gaslessDeposit(key, TEN_USDC));
+    chain.add(key, gaslessDeposit(key, NINE_USDC));
 
     expect(await checker.check([wallet])).toEqual([wallet]);
   });
@@ -336,8 +343,8 @@ describe("the first deposit quest through this service's own deposit sponsor", (
   it("is not earned by a deposit the key made before the FUND, or in the same slot", async () => {
     const { rig, chain, checker, wallet, key } = checkerRig();
     chain.add(wallet, landed(rig));
-    chain.add(key, gaslessDeposit(key, TEN_USDC, { slot: FUND_SLOT - 1 }));
-    chain.add(key, gaslessDeposit(key, TEN_USDC, { slot: FUND_SLOT }));
+    chain.add(key, gaslessDeposit(key, NINE_USDC, { slot: FUND_SLOT - 1 }));
+    chain.add(key, gaslessDeposit(key, NINE_USDC, { slot: FUND_SLOT }));
 
     expect(await checker.check([wallet])).toEqual([]);
   });
@@ -345,7 +352,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
   it("is earned by a deposit in the slot after the FUND", async () => {
     const { rig, chain, checker, wallet, key } = checkerRig();
     chain.add(wallet, landed(rig));
-    chain.add(key, gaslessDeposit(key, TEN_USDC, { slot: FUND_SLOT + 1 }));
+    chain.add(key, gaslessDeposit(key, NINE_USDC, { slot: FUND_SLOT + 1 }));
 
     expect(await checker.check([wallet])).toEqual([wallet]);
   });
@@ -355,7 +362,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
     const older = landed(rig, { slot: 50 });
     chain.add(wallet, older);
     chain.add(wallet, landed(rig, { slot: FUND_SLOT }));
-    chain.add(key, gaslessDeposit(key, TEN_USDC, { slot: 70 }));
+    chain.add(key, gaslessDeposit(key, NINE_USDC, { slot: 70 }));
     chain.add(key, gaslessDeposit(key, 1n, { slot: 150 }));
 
     for (let sweep = 0; sweep < 3; sweep += 1) await checker.check([wallet]);
@@ -363,16 +370,16 @@ describe("the first deposit quest through this service's own deposit sponsor", (
     expect(await checker.check([wallet])).toEqual([wallet]);
   });
 
-  it("is not earned by a key deposit under ten USDC, of another owner's shuttle, by another sponsor, or failed", async () => {
+  it("is not earned by a key deposit under nine USDC, of another owner's shuttle, by another sponsor, or failed", async () => {
     const { rig, chain, state, checker, wallet, key } = checkerRig();
     chain.add(wallet, landed(rig));
-    chain.add(key, gaslessDeposit(key, TEN_USDC - 1n));
-    chain.add(key, gaslessDeposit(key, TEN_USDC, { shuttleOwner: wallet }));
+    chain.add(key, gaslessDeposit(key, NINE_USDC - 1n));
+    chain.add(key, gaslessDeposit(key, NINE_USDC, { shuttleOwner: wallet }));
     chain.add(
       key,
-      gaslessDeposit(key, TEN_USDC, { sponsor: Keypair.generate().publicKey.toBase58() }),
+      gaslessDeposit(key, NINE_USDC, { sponsor: Keypair.generate().publicKey.toBase58() }),
     );
-    chain.add(key, { ...gaslessDeposit(key, TEN_USDC), succeeded: false });
+    chain.add(key, { ...gaslessDeposit(key, NINE_USDC), succeeded: false });
 
     expect(await checker.check([wallet])).toEqual([]);
     expect(state.deposit(keyRecordName(key))?.deposited).toBe(false);
@@ -393,7 +400,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
               usdcAccountOf(rig.owner.publicKey),
               usdcAccountOf(new PublicKey(victim)),
               rig.owner.publicKey,
-              TEN_USDC,
+              NINE_USDC,
             ),
             fee,
           ],
@@ -403,7 +410,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
         FUND_SLOT,
       ),
     );
-    chain.add(victim, gaslessDeposit(victim, TEN_USDC));
+    chain.add(victim, gaslessDeposit(victim, NINE_USDC));
 
     expect(await checker.check([wallet])).toEqual([]);
     expect(state.deposit(wallet)?.leads).toBeUndefined();
@@ -411,21 +418,21 @@ describe("the first deposit quest through this service's own deposit sponsor", (
 
   it("still counts a plain gasless deposit by the wallet itself", async () => {
     const { chain, checker, wallet } = checkerRig();
-    chain.add(wallet, gaslessDeposit(wallet, TEN_USDC));
+    chain.add(wallet, gaslessDeposit(wallet, NINE_USDC));
 
     expect(await checker.check([wallet])).toEqual([wallet]);
   });
 
   it("does not let a busy key stall the sweep, and finds the deposit over later sweeps", async () => {
     const { rig, chain, checker, wallet, key } = checkerRig();
-    chain.add(key, gaslessDeposit(key, TEN_USDC));
+    chain.add(key, gaslessDeposit(key, NINE_USDC));
     for (let i = 0; i < 2 * MAX_TRANSACTIONS_PER_KEY; i += 1) {
       chain.add(key, gaslessDeposit(key, 1n));
     }
     chain.add(wallet, landed(rig));
     const other = newRig();
     const otherWallet = other.owner.publicKey.toBase58();
-    chain.add(otherWallet, gaslessDeposit(otherWallet, TEN_USDC));
+    chain.add(otherWallet, gaslessDeposit(otherWallet, NINE_USDC));
 
     const first = await checker.check([wallet, otherWallet]);
     expect(first).toEqual([otherWallet]);
@@ -442,7 +449,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
     const { rig, chain, checker, wallet, key } = checkerRig();
     chain.add(wallet, landed(rig));
     expect(await checker.check([wallet])).toEqual([]);
-    chain.add(key, gaslessDeposit(key, TEN_USDC));
+    chain.add(key, gaslessDeposit(key, NINE_USDC));
     const busy = newRig().owner.publicKey.toBase58();
     const junk = gaslessDeposit(busy, 1n);
     for (let i = 0; i < 150; i += 1) chain.add(busy, junk);
@@ -458,7 +465,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
     const keyJunk = gaslessDeposit(key, 1n);
     for (let i = 0; i < 40; i += 1) chain.add(key, keyJunk);
     const secondKey = second.publicKey.toBase58();
-    chain.add(secondKey, gaslessDeposit(secondKey, TEN_USDC));
+    chain.add(secondKey, gaslessDeposit(secondKey, NINE_USDC));
     const busy = newRig().owner.publicKey.toBase58();
     const busyJunk = gaslessDeposit(busy, 1n);
     for (let i = 0; i < 400; i += 1) chain.add(busy, busyJunk);
@@ -478,7 +485,7 @@ describe("the first deposit quest through this service's own deposit sponsor", (
       chain.add(walletAddress, landed(each));
       const junk = gaslessDeposit(key, 1n);
       for (let n = 0; n < 200; n += 1) chain.add(key, junk);
-      if (i === 18) chain.add(key, gaslessDeposit(key, TEN_USDC));
+      if (i === 18) chain.add(key, gaslessDeposit(key, NINE_USDC));
     }
     const busy = newRig().owner.publicKey.toBase58();
     const busyJunk = gaslessDeposit(busy, 1n);
