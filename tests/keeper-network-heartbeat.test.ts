@@ -163,8 +163,6 @@ describe("the keeper's heartbeat over the network", () => {
 
   it.each<[string, Behaviour, string]>([
     ["signed with another secret", { secret: SECRET_B }, "not signed with its secret"],
-    ["unhealthy", { healthy: false }, "was not healthy"],
-    ["with a failed step", { failedSteps: 1 }, "was not healthy"],
     ["for another network", { network: "mainnet" }, "for the network mainnet"],
     ["as another keeper", { keeper: "k2" }, "as another keeper"],
     [
@@ -183,6 +181,53 @@ describe("the keeper's heartbeat over the network", () => {
     await heartbeat.poll();
 
     expect(heartbeat.problem()).toContain(reason);
+  });
+
+  const unhealthy: [string, Behaviour][] = [
+    ["unhealthy", { healthy: false }],
+    ["with a failed step", { failedSteps: 1 }],
+  ];
+
+  it.each(unhealthy)("names a keeper whose first status is %s", async (_what, behaviour) => {
+    const { heartbeat } = heartbeatOf(["k1"], { k1: behaviour });
+
+    await heartbeat.poll();
+
+    expect(heartbeat.problem()).toBe("keeper k1 says its last sweep was not healthy");
+  });
+
+  it.each(unhealthy)(
+    "keeps counting the last healthy sweep through a status that is %s, until that sweep is too old",
+    async (_what, behaviour) => {
+      const { clock, heartbeat, behaviours } = heartbeatOf(["k1"], {});
+      await heartbeat.poll();
+
+      behaviours.k1 = behaviour;
+      clock.advance(3_000);
+      await heartbeat.poll();
+      expect(heartbeat.problem()).toBeUndefined();
+
+      clock.advance(MAX_AGE_MS);
+      await heartbeat.poll();
+      expect(heartbeat.problem()).toMatch(
+        /^keeper k1 says its last sweep was not healthy and has not completed a healthy sweep for \d+s$/,
+      );
+    },
+  );
+
+  it("counts the next healthy sweep after a failed one", async () => {
+    const { clock, heartbeat, behaviours } = heartbeatOf(["k1"], {});
+    await heartbeat.poll();
+
+    behaviours.k1 = { failedSteps: 1 };
+    clock.advance(5_000);
+    await heartbeat.poll();
+
+    behaviours.k1 = {};
+    clock.advance(MAX_AGE_MS - 10_000);
+    await heartbeat.poll();
+    clock.advance(10_000);
+    expect(heartbeat.problem()).toBeUndefined();
   });
 
   it("does not let a wrong answer pass for a healthy one that came before it", async () => {
@@ -229,7 +274,7 @@ describe("the keeper's heartbeat over the network", () => {
       expect(heartbeat.problem()).toBeUndefined();
     });
 
-    it("is not ready when the only fresh copy turns unhealthy, and names both", async () => {
+    it("is not ready when the only reachable copy has had no healthy sweep, and names both", async () => {
       const { heartbeat } = heartbeatOf(["k1", "k2"], {
         k1: { healthy: false },
         k2: { down: true },
@@ -303,16 +348,19 @@ afterAll(() => rm(ROOT, { recursive: true, force: true }));
 describe("the maker's trading readiness, with the keeper reached over a real connection", () => {
   let server: Server | null = null;
   let behaviour: Behaviour = {};
+  let unhealthyAnswers = 0;
 
   afterEach(async () => {
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
     server = null;
     behaviour = {};
+    unhealthyAnswers = 0;
   });
 
   const startKeeper = async (): Promise<string> => {
     server = createServer((request, response) => {
       if (behaviour.down) return request.socket.destroy();
+      if (behaviour.healthy === false) unhealthyAnswers += 1;
       const asked = new URL(request.url ?? "/", "http://x").searchParams.get(
         KEEPER_NONCE_PARAMETER,
       );
@@ -412,6 +460,29 @@ describe("the maker's trading readiness, with the keeper reached over a real con
       await vi.waitFor(
         () => expect(bots.trading().reason ?? "").toContain("keeper k1 is unreachable and has not"),
         { timeout: 3_000 },
+      );
+    } finally {
+      for (const loop of loops) loop.stop();
+    }
+  });
+
+  it("stays ready through an unhealthy sweep, and goes not ready once the last healthy sweep is too old", async () => {
+    behaviour = { sweepAgeMs: 0 };
+    const bots = await maker("unhealthy-then-old", await startKeeper(), {
+      KEEPER_HEARTBEAT_MAX_AGE_MS: 2_000,
+    });
+    const loops = bots.start();
+    try {
+      await vi.waitFor(() => expect(bots.trading()).toEqual({ ready: true }), { timeout: 3_000 });
+
+      behaviour = { healthy: false, sweepAgeMs: 0 };
+
+      await vi.waitFor(() => expect(unhealthyAnswers).toBeGreaterThan(1), { timeout: 3_000 });
+      expect(bots.trading()).toEqual({ ready: true });
+
+      await vi.waitFor(
+        () => expect(bots.trading().reason ?? "").toContain("has not completed a healthy sweep"),
+        { timeout: 5_000 },
       );
     } finally {
       for (const loop of loops) loop.stop();

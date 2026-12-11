@@ -168,10 +168,11 @@ The keeper's heartbeat can come over the network instead of the file. Set `KEEPE
 `{ v: 1, keeper, network, nonce, issuedAtMs, healthy, sweepSeq, sweepCompletedAtMs, failedSteps }`: `nonce`
 echoes the request, `healthy` is true only for a sweep that did not fail, ended no market at "stale price"
 and left no ALERT standing, and both times are the keeper's own clock (only their difference is used).
-`KEEPER_HEARTBEAT_MIN_HEALTHY` (1) says how many keepers must be fresh and healthy. A lost transport
-makes the maker go dark once the last healthy sweep is `KEEPER_HEARTBEAT_MAX_AGE_MS` old, as a stale file
-does; a wrong answer (bad signature, wrong nonce, unhealthy) counts at once. Setting both the file and the
-URLs stops the start.
+`KEEPER_HEARTBEAT_MIN_HEALTHY` (1) says how many keepers must be fresh and healthy. A lost transport or
+an unhealthy sweep makes the maker go dark once the last healthy sweep is `KEEPER_HEARTBEAT_MAX_AGE_MS`
+old, as a stale file does, so one failed sweep does not pull the quotes; a wrong answer (bad signature,
+wrong nonce, another network) counts at once, and so does an unhealthy keeper that has had no healthy
+sweep yet. Setting both the file and the URLs stops the start.
 
 `REQUIRE_KEY_CHECKPOINT` (on by default on mainnet): a maker whose seat exists but whose saved order key
 checkpoint is missing, or no longer fits the chain, refuses to start instead of replacing its order keys

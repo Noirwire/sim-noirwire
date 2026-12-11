@@ -125,14 +125,20 @@ type Seen =
   | { at: "none" }
   /** A verified, healthy status; its age is told on the keeper's clock plus the time since it arrived. */
   | { at: "healthy"; sweepAgeAtIssueMs: number; receivedAtMs: number }
-  /** An answer that arrived and is not good: forged, unhealthy, for another network, or malformed. It voids what came before. */
-  | { at: "bad"; reason: string };
+  /** An answer that arrived and is not good: forged, for another network, malformed, or unhealthy with no healthy status before it. It voids what came before. */
+  | { at: "bad"; reason: string }
+  /** A verified answer from a keeper that is alive but whose last sweep was not healthy. */
+  | { at: "unhealthy" };
+
+const UNHEALTHY_SWEEP = "says its last sweep was not healthy";
 
 interface KeeperState {
   source: KeeperSource;
-  seen: Seen;
+  seen: Exclude<Seen, { at: "unhealthy" }>;
   /** The last transport failure since the last answer, when there was one. A failure alone does not void a healthy status: it ages out. */
   unreachable: boolean;
+  /** The last verified answer reported an unhealthy sweep. Like a lost transport, it lets the last healthy status age out rather than voiding it. */
+  sweepFailing: boolean;
 }
 
 export interface NetworkKeeperHeartbeatOptions {
@@ -155,8 +161,10 @@ export interface NetworkKeeperHeartbeatOptions {
  * shows as a stale keeper.
  *
  * Losing the transport behaves as a stale file does: the last healthy status keeps counting until it
- * is `maxAgeMs` old, and then the keeper does not count. An answer that arrives and is wrong (bad
- * signature, wrong challenge, unhealthy) voids the keeper at once. With several keepers the maker
+ * is `maxAgeMs` old, and then the keeper does not count. An unhealthy sweep does the same, as it
+ * does to a heartbeat file it leaves unstamped: one failed sweep does not pull the quotes, a keeper
+ * with no healthy sweep for `maxAgeMs` does. An answer that arrives and is wrong (bad signature,
+ * wrong challenge, another network) voids the keeper at once. With several keepers the maker
  * needs `minHealthy` of them: a dead or unhealthy copy never hides behind a live one, because each is
  * judged on its own status and a copy that is down is named in the reason when too few remain.
  */
@@ -177,6 +185,7 @@ export class NetworkKeeperHeartbeat implements KeeperProblemSource {
       source,
       seen: { at: "none" },
       unreachable: false,
+      sweepFailing: false,
     }));
   }
 
@@ -185,6 +194,7 @@ export class NetworkKeeperHeartbeat implements KeeperProblemSource {
     for (const keeper of this.keepers) {
       keeper.seen = { at: "none" };
       keeper.unreachable = false;
+      keeper.sweepFailing = false;
     }
   }
 
@@ -222,6 +232,7 @@ export class NetworkKeeperHeartbeat implements KeeperProblemSource {
     const receivedAtMs = this.options.clock.nowMs();
     if (httpStatus === 401 || httpStatus === 403) {
       keeper.unreachable = false;
+      keeper.sweepFailing = false;
       keeper.seen = { at: "bad", reason: "refused the request" };
       return;
     }
@@ -230,7 +241,13 @@ export class NetworkKeeperHeartbeat implements KeeperProblemSource {
       return;
     }
     keeper.unreachable = false;
-    keeper.seen = this.judge(keeper.source, nonce, httpStatus, signature, text, receivedAtMs);
+    const seen = this.judge(keeper.source, nonce, httpStatus, signature, text, receivedAtMs);
+    keeper.sweepFailing = seen.at === "unhealthy";
+    if (seen.at !== "unhealthy") {
+      keeper.seen = seen;
+    } else if (keeper.seen.at !== "healthy") {
+      keeper.seen = { at: "bad", reason: UNHEALTHY_SWEEP };
+    }
   }
 
   private judge(
@@ -262,9 +279,7 @@ export class NetworkKeeperHeartbeat implements KeeperProblemSource {
       return { at: "bad", reason: `answered for the network ${value.network}` };
     }
     if (value.nonce !== nonce) return { at: "bad", reason: "answered another request's challenge" };
-    if (!value.healthy || value.failedSteps > 0) {
-      return { at: "bad", reason: "says its last sweep was not healthy" };
-    }
+    if (!value.healthy || value.failedSteps > 0) return { at: "unhealthy" };
     const sweepAgeAtIssueMs = value.issuedAtMs - value.sweepCompletedAtMs;
     if (sweepAgeAtIssueMs < 0)
       return { at: "bad", reason: "sent a sweep that ends after its answer" };
@@ -281,7 +296,11 @@ export class NetworkKeeperHeartbeat implements KeeperProblemSource {
     if (seen.at === "bad") return `keeper ${id} ${seen.reason}`;
     const age = seen.sweepAgeAtIssueMs + Math.max(0, nowMs - seen.receivedAtMs);
     if (age > this.options.maxAgeMs) {
-      const why = keeper.unreachable ? "is unreachable and " : "";
+      const why = keeper.unreachable
+        ? "is unreachable and "
+        : keeper.sweepFailing
+          ? `${UNHEALTHY_SWEEP} and `
+          : "";
       return `keeper ${id} ${why}has not completed a healthy sweep for ${Math.floor(age / 1000)}s`;
     }
     return undefined;
