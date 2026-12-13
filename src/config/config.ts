@@ -203,9 +203,9 @@ const envSchema = z.object({
   DEPOSIT_SPONSOR_MIN_ATOMS: positiveInt(1_000_000),
   /**
    * The most compute units a sponsored transaction may ask for. The sponsor pays the fee, so this and the price below cap what one request can cost it.
-   * A deposit measured 13,900 to 15,400 units on mainnet; the default leaves room for a wallet's assertion instructions.
+   * A deposit measured 13,900 to 15,400 units on mainnet; the default is Solana's per-transaction maximum, so a wallet may raise its limit as far as it needs.
    */
-  DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS: positiveInt(50_000),
+  DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS: positiveInt(1_400_000),
   /** The most a sponsored transaction may pay per compute unit, in micro-lamports. */
   DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU: positiveInt(50_000),
   /** The sponsor refuses (503) while its SOL, less what it has promised to spend, is under this many lamports. The default is 0.05 SOL. */

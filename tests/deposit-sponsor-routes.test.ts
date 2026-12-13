@@ -17,9 +17,11 @@ import type { AppContext } from "../src/http/context.js";
 import { Hub } from "../src/http/hub.js";
 import { buildServer } from "../src/http/server.js";
 import { Keypair } from "@solana/web3.js";
+import type { DepositSponsorLimits } from "../src/rollup/deposit-sponsor.js";
 import {
   FakeSponsorChain,
   deskFor,
+  fundInstructions,
   newRig,
   signedFund,
   signedReturn,
@@ -58,12 +60,15 @@ const serve = async (over: Partial<Config> = {}, context: Partial<AppContext> = 
 const post = (server: FastifyInstance, url: string, payload: unknown, remoteAddress = "10.0.0.1") =>
   server.inject({ method: "POST", url, payload: payload as object, remoteAddress });
 
-const sponsored = async (over: Partial<Config> = {}) => {
+const sponsored = async (
+  over: Partial<Config> = {},
+  limits: Partial<DepositSponsorLimits> = {},
+) => {
   const rig = newRig();
   const chain = new FakeSponsorChain();
-  const { desk } = deskFor(rig, chain);
+  const { desk } = deskFor(rig, chain, { limits });
   const server = await serve(over, { depositSponsor: desk });
-  return { rig, chain, server };
+  return { rig, chain, desk, server };
 };
 
 describe("GET /v1/deposit/terms", () => {
@@ -82,14 +87,56 @@ describe("GET /v1/deposit/terms", () => {
       maxMicroLamportsPerCu: 50_000,
     });
   });
+
+  it("advertises no more than 50000 compute units when the configured cap is higher, and the configured cap when it is lower", async () => {
+    for (const [configured, advertised] of [
+      [1_400_000, 50_000],
+      [20_000, 20_000],
+    ] as const) {
+      const { desk, server } = await sponsored({}, { maxComputeUnits: configured });
+
+      const answer = await server.inject({ method: "GET", url: "/v1/deposit/terms" });
+
+      expect(JSON.parse(answer.body)).toEqual({ ...desk.terms(), maxComputeUnits: advertised });
+      await server.close();
+    }
+  });
+});
+
+describe("GET /v2/deposit/terms", () => {
+  it("returns the desk's terms as configured", async () => {
+    const { desk, server } = await sponsored({}, { maxComputeUnits: 1_400_000 });
+
+    const answer = await server.inject({ method: "GET", url: "/v2/deposit/terms" });
+
+    expect(answer.statusCode).toBe(200);
+    expect(JSON.parse(answer.body)).toEqual(desk.terms());
+  });
+});
+
+describe("a fund that raises the compute unit limit", () => {
+  it("is cosigned at 300000 units under the default configuration", async () => {
+    const { rig, server } = await sponsored(
+      {},
+      { maxComputeUnits: loadConfig({} as NodeJS.ProcessEnv).DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS },
+    );
+
+    const answer = await post(server, "/v1/deposit/sponsor", {
+      owner: rig.owner.publicKey.toBase58(),
+      transaction: signedFund(rig, fundInstructions(rig, { units: 300_000 })),
+    });
+
+    expect(answer.statusCode).toBe(200);
+  });
 });
 
 describe("the sponsor routes while the sponsor is not set up", () => {
-  it("answer 503 on all three, with the same words", async () => {
+  it("answer 503 on all four, with the same words", async () => {
     const server = await serve();
 
     const answers = [
       await server.inject({ method: "GET", url: "/v1/deposit/terms" }),
+      await server.inject({ method: "GET", url: "/v2/deposit/terms" }),
       await post(server, "/v1/deposit/sponsor", {}),
       await post(server, "/v1/deposit/sponsor-return", {}),
     ];
@@ -105,7 +152,7 @@ describe("the sponsor routes while the sponsor is not set up", () => {
     expect(config.DEPOSIT_SPONSOR_SECRET_KEY_FILE).toBeUndefined();
     expect(config.DEPOSIT_SPONSOR_FEE_ATOMS).toBe(10_000);
     expect(config.DEPOSIT_SPONSOR_MIN_ATOMS).toBe(1_000_000);
-    expect(config.DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS).toBe(50_000);
+    expect(config.DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS).toBe(1_400_000);
     expect(config.DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU).toBe(50_000);
     expect(config.DEPOSIT_SPONSOR_HOURLY_LAMPORTS).toBe(100_000_000);
     expect(config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER).toBe(2);

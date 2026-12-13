@@ -29,13 +29,17 @@ import {
 } from "./deposit-sponsor-helpers.js";
 
 const BALANCE = 7_000_000n;
-/** Two signatures at 5000 and the priority fee of 30000 units at 20000 micro-lamports. */
-const FEES_ONLY = 10_000n + 600n;
+/** The priority fee of 30000 units at 20000 micro-lamports. */
+const PRIORITY_FEE = 600n;
+/** A fund has three signatures at 5000. */
+const FUND_FEES = 15_000n + PRIORITY_FEE;
+/** A return has two signatures at 5000. */
+const RETURN_FEES = 10_000n + PRIORITY_FEE;
 const RENT = 2_039_280n;
-/** The same with the account's rent, for a transaction that makes the account. */
-const WITH_RENT = FEES_ONLY + RENT;
-/** The helper transaction at the caps: 50000 units at 50000 micro-lamports is 2500 lamports. */
-const FEES_AT_CAPS = 10_000n + 2_500n;
+/** A fund with the account's rent, for a transaction that makes the account. */
+const WITH_RENT = FUND_FEES + RENT;
+/** The helper fund at the caps: 50000 units at 50000 micro-lamports is 2500 lamports. */
+const FEES_AT_CAPS = 15_000n + 2_500n;
 
 const refusedWith = (answer: SponsorAnswer, status: 400 | 503, reason: string) => {
   expect(answer.ok).toBe(false);
@@ -64,7 +68,7 @@ describe("the two shapes of a FUND transaction", () => {
 
   it("promises rent only for the shape where the sponsor pays for the account", async () => {
     const rig = newRig();
-    const { desk } = deskFor(rig, undefined, { limits: { hourlyLamports: 3n * FEES_ONLY } });
+    const { desk } = deskFor(rig, undefined, { limits: { hourlyLamports: 3n * FUND_FEES } });
     const plain = () => signedFund(rig, fundInstructions(rig, { shape: "plain" }));
 
     const plainAnswers = [];
@@ -78,7 +82,7 @@ describe("the two shapes of a FUND transaction", () => {
 
   it("promises the rent in full for the shape where the sponsor pays for the account", async () => {
     const rig = newRig();
-    const { desk } = deskFor(rig, undefined, { limits: { hourlyLamports: WITH_RENT + FEES_ONLY } });
+    const { desk } = deskFor(rig, undefined, { limits: { hourlyLamports: WITH_RENT + FUND_FEES } });
 
     const first = await desk.sponsorDeposit(ownerOf(rig), signedFund(rig));
     const second = await desk.sponsorDeposit(ownerOf(rig), signedFund(rig));
@@ -211,7 +215,7 @@ describe("a return", () => {
     const rig = newRig();
     const chain = new FakeSponsorChain();
     chain.balance = BALANCE;
-    const { desk } = deskFor(rig, chain, { limits: { hourlyLamports: FEES_ONLY } });
+    const { desk } = deskFor(rig, chain, { limits: { hourlyLamports: RETURN_FEES } });
     const ask = (shape: "create" | "plain") =>
       desk.sponsorReturn(
         rig.key.publicKey.toBase58(),
@@ -525,6 +529,33 @@ describe("what the sponsor promises to spend", () => {
     refusedWith(second, 503, "spending limit for this hour");
     refusedWith(stillSecond, 503, "spending limit for this hour");
     expect(third.ok).toBe(true);
+  });
+
+  it("promises the base fee of all three signatures of a fund, and no less", async () => {
+    const rig = newRig();
+    const fund = (hourlyLamports: bigint) =>
+      deskFor(rig, undefined, { limits: { hourlyLamports } }).desk.sponsorDeposit(
+        ownerOf(rig),
+        signedFund(rig, fundInstructions(rig, { shape: "plain" })),
+      );
+
+    expect((await fund(FUND_FEES)).ok).toBe(true);
+    refusedWith(await fund(FUND_FEES - 1n), 503, "spending limit for this hour");
+  });
+
+  it("promises the base fee of both signatures of a return, and no less", async () => {
+    const rig = newRig();
+    const chain = new FakeSponsorChain();
+    chain.balance = BALANCE;
+    const sign = (hourlyLamports: bigint) =>
+      deskFor(rig, chain, { limits: { hourlyLamports } }).desk.sponsorReturn(
+        rig.key.publicKey.toBase58(),
+        undefined,
+        signedReturn(rig, BALANCE, "plain"),
+      );
+
+    expect((await sign(RETURN_FEES)).ok).toBe(true);
+    refusedWith(await sign(RETURN_FEES - 1n), 503, "spending limit for this hour");
   });
 
   it("promises nothing for a transaction it refuses", async () => {

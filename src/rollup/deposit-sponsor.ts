@@ -116,6 +116,8 @@ interface Layout {
   /** The compute unit limit and the price per unit (micro-lamports) the transaction sets, both within their caps. */
   units: number;
   microLamports: number;
+  /** How many signatures the transaction requires, each of which costs the sponsor the base fee. */
+  signatures: number;
 }
 
 const refuse = (reason: string): { reason: string } => ({ reason });
@@ -257,7 +259,8 @@ const layoutOf = (
   const wrongSigners = refuse(
     "the transaction must be signed by exactly the sponsor and the wallet, and on a deposit also the deposit key",
   );
-  if (header.numRequiredSignatures !== (kind === "fund" ? 3 : 2)) return wrongSigners;
+  const signatures = kind === "fund" ? 3 : 2;
+  if (header.numRequiredSignatures !== signatures) return wrongSigners;
   if (!message.accountKeys[0].equals(sponsor)) return refuse("the sponsor must be the fee payer");
   if (kind === "return" && !message.accountKeys[1].equals(signer)) {
     return refuse("the second signer must be the wallet that is depositing");
@@ -363,6 +366,7 @@ const layoutOf = (
     amounts,
     units: dataOf(limit).readUInt32LE(1),
     microLamports: Number(dataOf(price).readBigUInt64LE(1)),
+    signatures,
   };
 };
 
@@ -609,13 +613,14 @@ export class DepositSponsorDesk {
   }
 
   /**
-   * The worst the signature about to be given out can cost the sponsor: the base fee of both
-   * signatures, the priority fee at the transaction's own limit and price, and the rent of the
-   * account the transaction makes, which it is paid for in the same transaction.
+   * The worst the signature about to be given out can cost the sponsor: the base fee of every
+   * signature the transaction requires, the priority fee at the transaction's own limit and
+   * price, and the rent of the account the transaction makes, which it is paid for in the same
+   * transaction.
    */
   private worstCase(layout: Layout): bigint {
     return (
-      BASE_FEE_LAMPORTS * 2n +
+      BASE_FEE_LAMPORTS * BigInt(layout.signatures) +
       BigInt(Math.ceil((layout.units * layout.microLamports) / 1_000_000)) +
       (layout.sponsorPays ? ACCOUNT_RENT_LAMPORTS : 0n)
     );
