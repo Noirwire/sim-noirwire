@@ -16,12 +16,18 @@ const returnSchema = z.object({
   transaction: submitSchema.shape.transaction,
 });
 
+/** The most compute units `/v1/deposit/terms` advertises: what terminal pages released before the wallet could set the limit accept. */
+const LEGACY_MAX_COMPUTE_UNITS = 50_000;
+
 /**
- * Sponsored deposits. `terms` says who the sponsor is and what it charges. `sponsor` takes a
- * transaction the wallet has signed, checks it is exactly a deposit, and answers it with the
- * sponsor's signature added as fee payer; `sponsor-return` does the same for the deposit key's
- * return of its USDC. Neither sends anything: the caller does. Each route is limited per network
- * address and per owner (per key on the return).
+ * Sponsored deposits. `terms` says who the sponsor is and what it charges: `/v2/deposit/terms`
+ * gives the desk's terms as they are, and `/v1/deposit/terms` the same with the compute unit cap
+ * advertised no higher than older pages accept (the sponsor's own checks still enforce the
+ * configured cap on every request). `sponsor` takes a transaction the wallet has signed, checks
+ * it is exactly a deposit, and answers it with the sponsor's signature added as fee payer;
+ * `sponsor-return` does the same for the deposit key's return of its USDC. Neither sends
+ * anything: the caller does. Each route is limited per network address and per owner (per key on
+ * the return).
  */
 export const registerDepositSponsorRoutes = (app: FastifyInstance, ctx: AppContext): void => {
   const desk = ctx.depositSponsor;
@@ -40,10 +46,19 @@ export const registerDepositSponsorRoutes = (app: FastifyInstance, ctx: AppConte
       .header("retry-after", String(waitSeconds))
       .send({ error: `too many requests: wait ${waitSeconds} s and try again` });
 
-  app.get("/v1/deposit/terms", { config: { wakes: false } }, async (_request, reply) => {
-    if (!desk) return reply.status(503).send({ error: NOT_SWITCHED_ON });
-    return desk.terms();
-  });
+  const termsAdvertising =
+    (computeUnitCeiling: number) => async (_request: unknown, reply: FastifyReply) => {
+      if (!desk) return reply.status(503).send({ error: NOT_SWITCHED_ON });
+      const terms = desk.terms();
+      return { ...terms, maxComputeUnits: Math.min(terms.maxComputeUnits, computeUnitCeiling) };
+    };
+
+  app.get(
+    "/v1/deposit/terms",
+    { config: { wakes: false } },
+    termsAdvertising(LEGACY_MAX_COMPUTE_UNITS),
+  );
+  app.get("/v2/deposit/terms", { config: { wakes: false } }, termsAdvertising(Infinity));
 
   app.post("/v1/deposit/sponsor", { config: { wakes: false } }, async (request, reply) => {
     if (!desk) return reply.status(503).send({ error: NOT_SWITCHED_ON });
