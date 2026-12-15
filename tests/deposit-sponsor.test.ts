@@ -19,9 +19,10 @@ import {
   ASSOCIATED_TOKEN_PROGRAM,
   DEPOSIT_ATOMS,
   FEE_ATOMS,
-  MAX_PRICE,
+  MAX_PRIORITY_LAMPORTS,
   MAX_UNITS,
   MIN_ATOMS,
+  PRICE,
   RENT_FEE_ATOMS,
   TOKEN_PROGRAM,
   assemble,
@@ -96,12 +97,31 @@ describe("a sponsored deposit that is exactly the contract's shape", () => {
     expect(answer.ok).toBe(true);
   });
 
-  it("is signed at exactly the minimum, the unit cap and the price cap", async () => {
+  it("is signed with a Solflare-like budget of a raised limit and a high price", async () => {
+    const rig = newRig();
+    const { desk } = deskFor(rig, undefined, {
+      limits: { maxComputeUnits: 100_000, maxPriorityLamports: 50_000 },
+    });
+    const answer = await desk.sponsorDeposit(
+      rig.owner.publicKey.toBase58(),
+      signedFund(rig, fundInstructions(rig, { units: 100_000, price: 500_000 })),
+    );
+    expect(answer.ok).toBe(true);
+  });
+
+  it("is signed with a high price at a small limit", async () => {
+    const rig = newRig();
+    const instructions = fundInstructions(rig, { units: 1_000, price: 2_500_000 });
+    const { answer } = await fundAnswer(rig, signedFund(rig, instructions));
+    expect(answer.ok).toBe(true);
+  });
+
+  it("is signed at exactly the minimum, the unit cap and the priority fee cap", async () => {
     const rig = newRig();
     const instructions = fundInstructions(rig, {
       amount: MIN_ATOMS,
       units: MAX_UNITS,
-      price: MAX_PRICE,
+      price: PRICE,
     });
     const { answer } = await fundAnswer(rig, signedFund(rig, instructions));
     expect(answer.ok).toBe(true);
@@ -476,7 +496,7 @@ describe("a sponsored deposit is refused when", () => {
     refusedWith(answer, 400, `at least ${MIN_ATOMS} atoms`);
   });
 
-  it("the unit limit or the price is above its cap", async () => {
+  it("the unit limit is above its cap or the priority fee is above its cap", async () => {
     const rig = newRig();
     const high = await fundAnswer(
       rig,
@@ -485,9 +505,22 @@ describe("a sponsored deposit is refused when", () => {
     refusedWith(high.answer, 400, "compute unit limit");
     const dear = await fundAnswer(
       rig,
-      signedFund(rig, fundInstructions(rig, { price: MAX_PRICE + 1 })),
+      signedFund(rig, fundInstructions(rig, { units: MAX_UNITS, price: PRICE + 1 })),
     );
-    refusedWith(dear.answer, 400, "compute unit price");
+    refusedWith(
+      dear.answer,
+      400,
+      `the priority fee (compute unit limit times price) must be at most ${MAX_PRIORITY_LAMPORTS} lamports`,
+    );
+  });
+
+  it("the priority fee is one lamport over its cap once rounded up", async () => {
+    const rig = newRig();
+    const over = await fundAnswer(
+      rig,
+      signedFund(rig, fundInstructions(rig, { units: 3, price: 833_334_000 })),
+    );
+    refusedWith(over.answer, 400, "the priority fee");
   });
 
   it("the sponsor is made the authority of a transfer that drains its own account", async () => {
@@ -655,7 +688,7 @@ describe("the terms", () => {
       rentFeeAtoms: "500000",
       minAtoms: "1000000",
       maxComputeUnits: MAX_UNITS,
-      maxMicroLamportsPerCu: MAX_PRICE,
+      maxMicroLamportsPerCu: MAX_PRIORITY_LAMPORTS * 1_000_000,
     });
   });
 });
@@ -788,7 +821,7 @@ describe("a return of the deposit key's USDC", () => {
     );
   });
 
-  it("shares the unit and price caps", async () => {
+  it("shares the unit limit cap", async () => {
     const rig = newRig();
     const { desk, chain } = deskFor(rig);
     chain.balance = BALANCE;

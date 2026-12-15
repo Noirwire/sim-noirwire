@@ -52,7 +52,8 @@ export interface DepositSponsorLimits {
   /** The least a deposit moves to the deposit key, in USDC atoms. */
   minAtoms: bigint;
   maxComputeUnits: number;
-  maxMicroLamportsPerCu: number;
+  /** The most priority fee (compute unit limit times price) one transaction may carry, in lamports. */
+  maxPriorityLamports: number;
   /** The sponsor refuses while its SOL is below this. */
   minSponsorLamports: bigint;
   /** The most the sponsor promises to spend, worst case, on the signatures it gives out in an hour. */
@@ -101,6 +102,7 @@ export interface DepositSponsorTerms {
   rentFeeAtoms: string;
   minAtoms: string;
   maxComputeUnits: number;
+  /** The highest price a transaction could pass at (a limit of one unit); the priority fee cap is what binds. */
   maxMicroLamportsPerCu: number;
 }
 
@@ -113,9 +115,8 @@ interface Layout {
   sponsorPays: boolean;
   /** What the token transfers move, in the order they appear. */
   amounts: bigint[];
-  /** The compute unit limit and the price per unit (micro-lamports) the transaction sets, both within their caps. */
-  units: number;
-  microLamports: number;
+  /** The priority fee the transaction sets (compute unit limit times price, rounded up), in lamports, within its cap. */
+  priorityLamports: bigint;
   /** How many signatures the transaction requires, each of which costs the sponsor the base fee. */
   signatures: number;
 }
@@ -150,30 +151,27 @@ const budgetInstruction = (
     : null;
 };
 
-/** The compute unit limit, or a reason it is refused. */
-const checkLimit = (
-  instruction: TransactionInstruction,
+/** The priority fee in lamports (the compute unit limit times the price, rounded up), or a reason the two budget instructions are refused. */
+const checkBudget = (
+  limitInstruction: TransactionInstruction,
+  priceInstruction: TransactionInstruction,
   limits: DepositSponsorLimits,
-): string | null => {
-  const data = budgetInstruction(instruction, SET_COMPUTE_UNIT_LIMIT, 5);
-  if (!data) return "the first instruction must set the compute unit limit";
-  const units = data.readUInt32LE(1);
+): bigint | { reason: string } => {
+  const limit = budgetInstruction(limitInstruction, SET_COMPUTE_UNIT_LIMIT, 5);
+  if (!limit) return refuse("the first instruction must set the compute unit limit");
+  const units = limit.readUInt32LE(1);
   if (units === 0 || units > limits.maxComputeUnits) {
-    return `the compute unit limit must be between 1 and ${limits.maxComputeUnits}`;
+    return refuse(`the compute unit limit must be between 1 and ${limits.maxComputeUnits}`);
   }
-  return null;
-};
-
-const checkPrice = (
-  instruction: TransactionInstruction,
-  limits: DepositSponsorLimits,
-): string | null => {
-  const data = budgetInstruction(instruction, SET_COMPUTE_UNIT_PRICE, 9);
-  if (!data) return "the second instruction must set the compute unit price";
-  if (data.readBigUInt64LE(1) > BigInt(limits.maxMicroLamportsPerCu)) {
-    return `the compute unit price must be at most ${limits.maxMicroLamportsPerCu} micro-lamports`;
+  const price = budgetInstruction(priceInstruction, SET_COMPUTE_UNIT_PRICE, 9);
+  if (!price) return refuse("the second instruction must set the compute unit price");
+  const fee = (BigInt(units) * price.readBigUInt64LE(1) + 999_999n) / 1_000_000n;
+  if (fee > BigInt(limits.maxPriorityLamports)) {
+    return refuse(
+      `the priority fee (compute unit limit times price) must be at most ${limits.maxPriorityLamports} lamports`,
+    );
   }
-  return null;
+  return fee;
 };
 
 /** The wallet the ATA create makes an account for, paid by `payer`, or a reason it is refused. */
@@ -289,8 +287,8 @@ const layoutOf = (
   const [limit, price] = own;
   const create = hasCreate ? own[2] : undefined;
   const transfers = own.slice(hasCreate ? 3 : 2);
-  const budgetProblem = checkLimit(limit, limits) ?? checkPrice(price, limits);
-  if (budgetProblem) return refuse(budgetProblem);
+  const priorityLamports = checkBudget(limit, price, limits);
+  if (typeof priorityLamports === "object") return priorityLamports;
   const sponsorAccount = usdcAccountOf(sponsor);
   /** On a fund the wallet may pay for the account itself, which then makes the wallet a writable signer. */
   const walletPays = kind === "fund" && create?.keys[0]?.pubkey.equals(signer) === true;
@@ -364,8 +362,7 @@ const layoutOf = (
     destination,
     sponsorPays,
     amounts,
-    units: dataOf(limit).readUInt32LE(1),
-    microLamports: Number(dataOf(price).readBigUInt64LE(1)),
+    priorityLamports,
     signatures,
   };
 };
@@ -453,7 +450,7 @@ export class DepositSponsorDesk {
       rentFeeAtoms: limits.rentFeeAtoms.toString(),
       minAtoms: limits.minAtoms.toString(),
       maxComputeUnits: limits.maxComputeUnits,
-      maxMicroLamportsPerCu: limits.maxMicroLamportsPerCu,
+      maxMicroLamportsPerCu: limits.maxPriorityLamports * 1_000_000,
     };
   }
 
@@ -621,7 +618,7 @@ export class DepositSponsorDesk {
   private worstCase(layout: Layout): bigint {
     return (
       BASE_FEE_LAMPORTS * BigInt(layout.signatures) +
-      BigInt(Math.ceil((layout.units * layout.microLamports) / 1_000_000)) +
+      layout.priorityLamports +
       (layout.sponsorPays ? ACCOUNT_RENT_LAMPORTS : 0n)
     );
   }

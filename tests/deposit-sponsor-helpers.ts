@@ -28,7 +28,8 @@ export const FEE_ATOMS = 100_000n;
 export const RENT_FEE_ATOMS = 500_000n;
 export const MIN_ATOMS = 1_000_000n;
 export const MAX_UNITS = 50_000;
-export const MAX_PRICE = 50_000;
+export const PRICE = 50_000;
+export const MAX_PRIORITY_LAMPORTS = (MAX_UNITS * PRICE) / 1_000_000;
 export const DEPOSIT_ATOMS = 25_000_000n;
 const BLOCKHASH = Keypair.generate().publicKey.toBase58();
 
@@ -259,7 +260,7 @@ export const deskFor = (
         rentFeeAtoms: RENT_FEE_ATOMS,
         minAtoms: MIN_ATOMS,
         maxComputeUnits: MAX_UNITS,
-        maxMicroLamportsPerCu: MAX_PRICE,
+        maxPriorityLamports: MAX_PRIORITY_LAMPORTS,
         minSponsorLamports: 50_000_000n,
         hourlyLamports: 20_000_000n,
         maxReturns: 3,

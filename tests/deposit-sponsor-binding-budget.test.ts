@@ -12,9 +12,10 @@ import { FileSponsorLedger } from "../src/rollup/sponsor-ledger.js";
 import {
   FEE_ATOMS,
   FakeSponsorChain,
-  MAX_PRICE,
+  MAX_PRIORITY_LAMPORTS,
   MAX_UNITS,
   MIN_ATOMS,
+  PRICE,
   RENT_FEE_ATOMS,
   assemble,
   deskFor,
@@ -38,8 +39,8 @@ const RETURN_FEES = 10_000n + PRIORITY_FEE;
 const RENT = 2_039_280n;
 /** A fund with the account's rent, for a transaction that makes the account. */
 const WITH_RENT = FUND_FEES + RENT;
-/** The helper fund at the caps: 50000 units at 50000 micro-lamports is 2500 lamports. */
-const FEES_AT_CAPS = 15_000n + 2_500n;
+/** The helper fund at the caps: the most priority fee on top of the base fees. */
+const FEES_AT_CAPS = 15_000n + BigInt(MAX_PRIORITY_LAMPORTS);
 
 const refusedWith = (answer: SponsorAnswer, status: 400 | 503, reason: string) => {
   expect(answer.ok).toBe(false);
@@ -408,7 +409,7 @@ describe("what the sponsor promised survives a restart", () => {
           rentFeeAtoms: RENT_FEE_ATOMS,
           minAtoms: MIN_ATOMS,
           maxComputeUnits: MAX_UNITS,
-          maxMicroLamportsPerCu: MAX_PRICE,
+          maxPriorityLamports: MAX_PRIORITY_LAMPORTS,
           minSponsorLamports: 50_000_000n,
           hourlyLamports: hourly,
           maxReturns: 3,
@@ -513,10 +514,7 @@ describe("what the sponsor promises to spend", () => {
       limits: { hourlyLamports: FEES_AT_CAPS },
     });
     const atCaps = () =>
-      signedFund(
-        rig,
-        fundInstructions(rig, { units: MAX_UNITS, price: MAX_PRICE, shape: "plain" }),
-      );
+      signedFund(rig, fundInstructions(rig, { units: MAX_UNITS, price: PRICE, shape: "plain" }));
 
     const first = await desk.sponsorDeposit(ownerOf(rig), atCaps());
     const second = await desk.sponsorDeposit(ownerOf(rig), atCaps());

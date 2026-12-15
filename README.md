@@ -130,8 +130,8 @@ start when a required one is missing or a key is not the one the deployment name
 | `MAGICBLOCK_QUESTS_API_KEY`, `QUEST_GET_STARTED_ID`, `QUEST_THREE_DAYS_ID`, `QUEST_STREAK_ID` | no         | Quest points: with all four set, `/v1/quests/*` exists and completions are pushed to MagicBlock (see docs/DESIGN.md, "Quest points"); with any missing, none of it starts                                                                                                 |
 | `QUEST_FIRST_DEPOSIT_ID`, `QUEST_DEPOSIT_SPONSOR`                                             | no         | The "Make your first deposit" quest (see docs/DESIGN.md, "Quest points"): its quest number and the public key of the gasless fee sponsor. On only with both set; otherwise it is off and the other three behave as before                                                 |
 | `DEPOSIT_SPONSOR_SECRET_KEY_FILE`                                                             | no         | Mainnet: the keypair file of the deposit sponsor (see "Sponsored deposits"). Unset, the sponsor routes answer 503; with `QUEST_FIRST_DEPOSIT_ID` and `QUEST_DEPOSIT_SPONSOR` it also lets the first deposit quest count its deposits once the key has deposited gaslessly |
-| `DEPOSIT_SPONSOR_FEE_ATOMS`, `DEPOSIT_SPONSOR_RENT_FEE_ATOMS`, `DEPOSIT_SPONSOR_MIN_ATOMS`    | no         | The fee the wallet pays the sponsor, the rent fee a transaction that makes a USDC account pays on top, and the least a deposit moves, in USDC atoms (10000, 500000 and 1000000)                                                                                           |
-| `DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS`, `DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU`               | no         | Caps on a sponsored transaction's compute unit limit and price (1400000 and 50000); a deposit measured 13,900 to 15,400 units                                                                                                                                             |
+| `DEPOSIT_SPONSOR_FEE_ATOMS`, `DEPOSIT_SPONSOR_RENT_FEE_ATOMS`, `DEPOSIT_SPONSOR_MIN_ATOMS`    | no         | The fee the wallet pays the sponsor, the rent fee a transaction that makes a USDC account pays on top, and the least a deposit moves, in USDC atoms (10000, 150000 and 1000000)                                                                                           |
+| `DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS`                                                       | no         | The most priority fee a sponsored transaction may carry, its compute unit limit times its price, in lamports (1000000, 0.001 SOL)                                                                                                                                         |
 | `DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS`, `DEPOSIT_SPONSOR_HOURLY_LAMPORTS`                         | no         | The sponsor answers 503 when its SOL less its promised worst-case spending is under the first (50000000, 0.05 SOL), or the last hour's promises would pass the second (100000000, 0.1 SOL)                                                                                |
 | `DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER`                                                          | no         | Different deposit keys the sponsor makes for one wallet (2); a FUND for another new key is refused                                                                                                                                                                        |
 | `DEPOSIT_SPONSOR_MAX_RETURNS`                                                                 | no         | Returns signed for one deposit key, to the wallet it was made for (3)                                                                                                                                                                                                     |
@@ -528,9 +528,10 @@ account desk, with `SOLANA_RPC_URL`), the service holds that sponsor key and off
 
 - `GET /v2/deposit/terms` answers `{ sponsor, feeAtoms, rentFeeAtoms, minAtoms, maxComputeUnits,
 maxMicroLamportsPerCu }`, the three amounts as decimal strings of USDC atoms (six decimals).
-  `GET /v1/deposit/terms` answers the same with `maxComputeUnits` at most 50,000, which is what
-  terminal pages from before the wallet could set the limit accept; the configured cap is still
-  what every request is checked against.
+  `maxMicroLamportsPerCu` there is `DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS` times 1,000,000.
+  `GET /v1/deposit/terms` answers the same with both `maxComputeUnits` and
+  `maxMicroLamportsPerCu` at most 50,000, which is what terminal pages from before the wallet
+  could set the limit accept; every request is still checked against the real caps.
 - `POST /v1/deposit/sponsor` takes `{ owner, transaction }` (base64 legacy transaction, signed
   by the owner first) and answers `{ transaction }`: the same transaction with the sponsor's
   signature added as fee payer. It is **never sent** by the service; the caller sends it.
@@ -539,7 +540,7 @@ maxMicroLamportsPerCu }`, the three amounts as decimal strings of USDC atoms (si
   same way.
 
 The sponsor never pays rent it is not paid for in the same transaction. A FUND transaction is the
-compute unit limit and price (within the caps), the idempotent creation of the key's USDC account
+compute unit limit and price (limit times price within `DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS`), the idempotent creation of the key's USDC account
 (which names the key, an ordinary on-curve wallet other than the owner and the sponsor, and so
 fixes the account the USDC goes to), a USDC `TransferChecked` of at least
 `DEPOSIT_SPONSOR_MIN_ATOMS` from the owner's account to the key's, and a `TransferChecked` to the
