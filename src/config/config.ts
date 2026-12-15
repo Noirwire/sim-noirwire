@@ -196,18 +196,16 @@ const envSchema = z.object({
   /**
    * What a transaction that makes a USDC account (the deposit key's, or the receiving wallet's on a return) pays the sponsor on top,
    * in USDC atoms. It covers the account's rent, which whoever controls the account could otherwise collect by closing it.
-   * 500000 is 0.50 USDC.
+   * 150000 is 0.15 USDC, which covers that rent (0.00203928 SOL) while SOL is under about 73 USD.
    */
-  DEPOSIT_SPONSOR_RENT_FEE_ATOMS: positiveInt(500_000),
+  DEPOSIT_SPONSOR_RENT_FEE_ATOMS: positiveInt(150_000),
   /** The least a sponsored deposit moves to the deposit key, in USDC atoms. 1000000 is 1 USDC. */
   DEPOSIT_SPONSOR_MIN_ATOMS: positiveInt(1_000_000),
   /**
-   * The most compute units a sponsored transaction may ask for. The sponsor pays the fee, so this and the price below cap what one request can cost it.
-   * A deposit measured 13,900 to 15,400 units on mainnet; the default is Solana's per-transaction maximum, so a wallet may raise its limit as far as it needs.
+   * The most priority fee (the compute unit limit times the price) one sponsored transaction may carry, in lamports.
+   * The sponsor pays it, so this bounds what one request can cost it. 1000000 is 0.001 SOL.
    */
-  DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS: positiveInt(1_400_000),
-  /** The most a sponsored transaction may pay per compute unit, in micro-lamports. */
-  DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU: positiveInt(50_000),
+  DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS: positiveInt(1_000_000),
   /** The sponsor refuses (503) while its SOL, less what it has promised to spend, is under this many lamports. The default is 0.05 SOL. */
   DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS: positiveInt(50_000_000),
   /** The most the sponsor promises to spend, worst case, on the signatures it gives out in any hour. The default is 0.1 SOL. */

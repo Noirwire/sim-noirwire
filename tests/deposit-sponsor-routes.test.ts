@@ -97,9 +97,21 @@ describe("GET /v1/deposit/terms", () => {
 
       const answer = await server.inject({ method: "GET", url: "/v1/deposit/terms" });
 
-      expect(JSON.parse(answer.body)).toEqual({ ...desk.terms(), maxComputeUnits: advertised });
+      expect(JSON.parse(answer.body)).toEqual({
+        ...desk.terms(),
+        maxComputeUnits: advertised,
+        maxMicroLamportsPerCu: 50_000,
+      });
       await server.close();
     }
+  });
+
+  it("advertises no more than 50000 micro-lamports per unit however high the priority fee cap is", async () => {
+    const { server } = await sponsored({}, { maxPriorityLamports: 1_000_000 });
+
+    const answer = await server.inject({ method: "GET", url: "/v1/deposit/terms" });
+
+    expect(JSON.parse(answer.body).maxMicroLamportsPerCu).toBe(50_000);
   });
 });
 
@@ -112,13 +124,39 @@ describe("GET /v2/deposit/terms", () => {
     expect(answer.statusCode).toBe(200);
     expect(JSON.parse(answer.body)).toEqual(desk.terms());
   });
+
+  it("advertises the priority fee cap as the highest price any transaction could pass at", async () => {
+    const { server } = await sponsored({}, { maxPriorityLamports: 1_000_000 });
+
+    const answer = await server.inject({ method: "GET", url: "/v2/deposit/terms" });
+
+    expect(JSON.parse(answer.body).maxMicroLamportsPerCu).toBe(1_000_000 * 1_000_000);
+  });
 });
+
+const configWith = (over: Partial<Config>): Config => {
+  const folder = mkdtempSync(join(tmpdir(), "sponsor-start-"));
+  const keyFile = join(folder, "sponsor.json");
+  writeFileSync(keyFile, JSON.stringify([...Keypair.generate().secretKey]));
+  return {
+    ...loadConfig({} as NodeJS.ProcessEnv),
+    NETWORK: "mainnet",
+    SOLANA_RPC_URL: "https://rpc.example.test",
+    DATA_DIR: folder,
+    DEPOSIT_SPONSOR_SECRET_KEY_FILE: keyFile,
+    ...over,
+  };
+};
 
 describe("a fund that raises the compute unit limit", () => {
   it("is cosigned at 300000 units under the default configuration", async () => {
+    const wired = depositSponsorDeskFor(configWith({}))!.terms();
     const { rig, server } = await sponsored(
       {},
-      { maxComputeUnits: loadConfig({} as NodeJS.ProcessEnv).DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS },
+      {
+        maxComputeUnits: wired.maxComputeUnits,
+        maxPriorityLamports: wired.maxMicroLamportsPerCu / 1_000_000,
+      },
     );
 
     const answer = await post(server, "/v1/deposit/sponsor", {
@@ -152,8 +190,8 @@ describe("the sponsor routes while the sponsor is not set up", () => {
     expect(config.DEPOSIT_SPONSOR_SECRET_KEY_FILE).toBeUndefined();
     expect(config.DEPOSIT_SPONSOR_FEE_ATOMS).toBe(10_000);
     expect(config.DEPOSIT_SPONSOR_MIN_ATOMS).toBe(1_000_000);
-    expect(config.DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS).toBe(1_400_000);
-    expect(config.DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU).toBe(50_000);
+    expect(config.DEPOSIT_SPONSOR_RENT_FEE_ATOMS).toBe(150_000);
+    expect(config.DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS).toBe(1_000_000);
     expect(config.DEPOSIT_SPONSOR_HOURLY_LAMPORTS).toBe(100_000_000);
     expect(config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER).toBe(2);
     expect(config.DEPOSIT_SPONSOR_MAX_RETURNS).toBe(3);
@@ -250,20 +288,6 @@ describe("POST /v1/deposit/sponsor", () => {
 });
 
 describe("starting the sponsor", () => {
-  const configWith = (over: Partial<Config>): Config => {
-    const folder = mkdtempSync(join(tmpdir(), "sponsor-start-"));
-    const keyFile = join(folder, "sponsor.json");
-    writeFileSync(keyFile, JSON.stringify([...Keypair.generate().secretKey]));
-    return {
-      ...loadConfig({} as NodeJS.ProcessEnv),
-      NETWORK: "mainnet",
-      SOLANA_RPC_URL: "https://rpc.example.test",
-      DATA_DIR: folder,
-      DEPOSIT_SPONSOR_SECRET_KEY_FILE: keyFile,
-      ...over,
-    };
-  };
-
   it("refuses more keys per wallet than the quest follows, and says so", () => {
     expect(() =>
       depositSponsorDeskFor(configWith({ DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER: 4 })),

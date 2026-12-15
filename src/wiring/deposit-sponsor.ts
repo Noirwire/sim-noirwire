@@ -11,6 +11,8 @@ import { FileSponsorLedger } from "../rollup/sponsor-ledger.js";
 
 const KEY_SETTING = "DEPOSIT_SPONSOR_SECRET_KEY_FILE";
 const LEDGER_FILE = "deposit-sponsor.json";
+/** Solana's per-transaction maximum of compute units: a wallet may set any limit up to it. */
+const SOLANA_MAX_COMPUTE_UNITS = 1_400_000;
 
 /** The deposit sponsor's keypair, or null when no key file is set. Throws, naming the setting only, when the file is unusable. */
 export const depositSponsorKey = (config: Config): Keypair | null => {
@@ -49,8 +51,8 @@ export const depositSponsorDeskFor = (config: Config): DepositSponsorDesk | unde
       feeAtoms: BigInt(config.DEPOSIT_SPONSOR_FEE_ATOMS),
       rentFeeAtoms: BigInt(config.DEPOSIT_SPONSOR_RENT_FEE_ATOMS),
       minAtoms: BigInt(config.DEPOSIT_SPONSOR_MIN_ATOMS),
-      maxComputeUnits: config.DEPOSIT_SPONSOR_MAX_COMPUTE_UNITS,
-      maxMicroLamportsPerCu: config.DEPOSIT_SPONSOR_MAX_MICROLAMPORTS_PER_CU,
+      maxComputeUnits: SOLANA_MAX_COMPUTE_UNITS,
+      maxPriorityLamports: config.DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS,
       minSponsorLamports: BigInt(config.DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS),
       hourlyLamports: BigInt(config.DEPOSIT_SPONSOR_HOURLY_LAMPORTS),
       maxReturns: config.DEPOSIT_SPONSOR_MAX_RETURNS,
