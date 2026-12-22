@@ -5,10 +5,13 @@ import { SCALE, SCALE_DECIMALS } from "../engine/money.js";
  * size in base units, both scaled by 1e6) and the program's (a price in
  * quote atoms per lot and a size in lots). Invariant: the quote token has six
  * decimals on both sides, so a quote amount is the same number on both.
+ *
+ * A lot finer than six decimals of a unit (more than 1e6 lots to the unit) has no exact size in
+ * this service's scale: `toSimSize` rounds it down to the nearest scaled size, and `toChainSize`
+ * accepts only a scaled size that is a whole number of lots.
  */
 export interface MarketUnits {
   lotsPerUnit: bigint;
-  sizePerLot: bigint;
 }
 
 export const marketUnits = (baseLot: bigint, baseDecimals: number): MarketUnits => {
@@ -16,17 +19,15 @@ export const marketUnits = (baseLot: bigint, baseDecimals: number): MarketUnits 
   if (baseLot <= 0n || atomsPerUnit % baseLot !== 0n) {
     throw new Error(`a lot of ${baseLot} base atoms does not divide one base unit`);
   }
-  const lotsPerUnit = atomsPerUnit / baseLot;
-  if (SCALE % lotsPerUnit !== 0n) {
-    throw new Error(`a lot of ${baseLot} base atoms is finer than six decimals`);
-  }
-  return { lotsPerUnit, sizePerLot: SCALE / lotsPerUnit };
+  return { lotsPerUnit: atomsPerUnit / baseLot };
 };
 
 export const toSimPrice = (units: MarketUnits, chainPrice: bigint): bigint =>
   chainPrice * units.lotsPerUnit;
 
-export const toSimSize = (units: MarketUnits, lots: bigint): bigint => lots * units.sizePerLot;
+/** Rounded down to a whole scaled size where the lot is finer than six decimals; exact otherwise. */
+export const toSimSize = (units: MarketUnits, lots: bigint): bigint =>
+  (lots * SCALE) / units.lotsPerUnit;
 
 /** Null when the price is not a whole number of quote atoms per lot. */
 export const toChainPrice = (units: MarketUnits, simPrice: bigint): bigint | null =>
@@ -34,7 +35,7 @@ export const toChainPrice = (units: MarketUnits, simPrice: bigint): bigint | nul
 
 /** Null when the size is not a whole number of lots. */
 export const toChainSize = (units: MarketUnits, simSize: bigint): bigint | null =>
-  simSize % units.sizePerLot === 0n ? simSize / units.sizePerLot : null;
+  (simSize * units.lotsPerUnit) % SCALE === 0n ? (simSize * units.lotsPerUnit) / SCALE : null;
 
 export const toSimAmount = (atoms: bigint, decimals: number): bigint =>
   decimals >= SCALE_DECIMALS
