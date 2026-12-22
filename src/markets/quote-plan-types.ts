@@ -20,6 +20,11 @@ export interface GlobalSettings {
   softZoneFraction: number;
   /** The most all exposure-increasing quotes may show in total; every one is scaled down together past it. */
   maxTotalQuoted: bigint;
+  /**
+   * Count each market once in `maxTotalQuoted`, by the larger of its two sides: the most the markets
+   * could add if each went its worst way at the same time. Off, both sides of every market are counted.
+   */
+  countWorstSideOnly?: boolean;
   /** A price older than this is not quoted into. */
   maxPriceAgeMs: number;
   minOrderNotional: bigint;
@@ -59,6 +64,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
 export interface MakerAccount {
   equity: bigint;
   maxLeverage: number;
+  /** Notional that orders staying on the book already claim: taken off the margin capacity before anything is quoted. */
+  reserved?: bigint;
 }
 
 export interface MarketInput {
@@ -76,6 +83,8 @@ export interface MarketInput {
   lotSize: bigint;
   /** Set by the loss and stale-price stops: nothing is quoted. */
   stopped: boolean;
+  /** In units, where the venue has one: a side's position and all its resting orders together never pass it. */
+  positionCap?: bigint;
   settings: MarketSettings;
 }
 

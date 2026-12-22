@@ -32,12 +32,13 @@ const notionalOf = (units: bigint, price: bigint): bigint => (units * price) / S
 const unitsOf = (notional: bigint, price: bigint): bigint =>
   price > 0n ? (notional * SCALE) / price : 0n;
 
-interface Budget {
+export interface Budget {
+  /** The notional the maker may still add: the quotable capacity less the positions and what is reserved. */
   headroom: bigint;
   softZone: bigint;
 }
 
-const budgetOf = (
+export const budgetOf = (
   account: MakerAccount,
   markets: readonly MarketInput[],
   settings: GlobalSettings,
@@ -46,7 +47,7 @@ const budgetOf = (
     account.equity > 0n ? (account.equity * toMilli(account.maxLeverage)) / MILLI : 0n;
   const used = markets.reduce(
     (sum, market) => sum + notionalOf(absBigInt(market.position), market.markPrice),
-    0n,
+    account.reserved ?? 0n,
   );
   const quotable = (capacity * (MILLI - toMilli(settings.keptFreeFraction))) / MILLI;
   return {
@@ -164,13 +165,20 @@ const ladderOf = (draft: SideDraft, total: bigint, settings: GlobalSettings): Si
     const prices = Array.from({ length: levels }, (_, level) =>
       priceOf(side, market, baseSpread + level * settings.levelStepBps),
     );
-    const farthest = prices[levels - 1] ?? 0n;
-    if (farthest <= 0n) continue;
-    if (size <= 0n || notionalOf(size, farthest) < settings.minOrderNotional) continue;
+    const lowest = prices.reduce(minBigInt);
+    if (lowest <= 0n) continue;
+    if (size <= 0n || notionalOf(size, lowest) < settings.minOrderNotional) continue;
     return { quotes: prices.map((price): PlannedQuote => ({ side, price, size })) };
   }
   const priced = priceOf(side, market, baseSpread) > 0n;
   return { reason: priced ? "under-minimum" : "no-valid-price" };
+};
+
+/** What a side may show in all before the venue's cap on its position and resting orders together. */
+const capRoomUnits = (side: Side, market: MarketInput): bigint | null => {
+  if (market.positionCap === undefined) return null;
+  const held = side === "buy" ? maxBigInt(market.position, 0n) : maxBigInt(-market.position, 0n);
+  return maxBigInt(market.positionCap - held, 0n);
 };
 
 const planSide = (
@@ -180,12 +188,15 @@ const planSide = (
   blocked: NoQuoteReason | null,
 ): SidePlan => {
   if (blocked === "stopped") return { reason: blocked };
+  const room = capRoomUnits(draft.side, draft.market);
+  const fitted = (units: bigint): bigint => (room === null ? units : minBigInt(units, room));
   if (blocked !== null) {
-    return draft.reducing > 0n ? ladderOf(draft, draft.reducing, settings) : { reason: blocked };
+    const reducing = fitted(draft.reducing);
+    return reducing > 0n ? ladderOf(draft, reducing, settings) : { reason: blocked };
   }
   const adding = (draft.adding * scale.numerator) / scale.denominator;
-  const total = draft.reducing + adding;
-  if (total <= 0n) return { reason: draft.empty };
+  const total = fitted(draft.reducing + adding);
+  if (total <= 0n) return { reason: room === 0n ? "position-limit" : draft.empty };
   return ladderOf(draft, total, settings);
 };
 
@@ -240,12 +251,14 @@ const capOrders = (plans: readonly MarketPlan[], cap: number): MarketPlan[] => {
  * share, and units that cut an open position are never cut. Past the soft zone the adding units
  * shrink by the same share in every market, and by one more share if their total passes the cap.
  * A market at its position limit quotes only the side that cuts the position. Never more than
- * `MAX_RESTING_ORDERS` orders in all, the outermost levels dropped first.
+ * `maxOrders` (`MAX_RESTING_ORDERS` unless a caller already has orders standing) orders in all, the
+ * outermost levels dropped first. A side never shows more than the venue's position cap leaves.
  */
 export const planQuotes = (
   account: MakerAccount,
   markets: readonly MarketInput[],
   settings: GlobalSettings = DEFAULT_GLOBAL_SETTINGS,
+  maxOrders: number = MAX_RESTING_ORDERS,
 ): MarketPlan[] => {
   const budget = budgetOf(account, markets, settings);
   const ordered = [...markets].sort((a, b) => a.marketId - b.marketId);
@@ -258,7 +271,12 @@ export const planQuotes = (
   const quotedTotal = drafts
     .filter(({ blocked }) => blocked === null)
     .reduce(
-      (sum, { market, bid, ask }) => sum + notionalOf(bid.adding + ask.adding, market.markPrice),
+      (sum, { market, bid, ask }) =>
+        sum +
+        notionalOf(
+          settings.countWorstSideOnly ? maxBigInt(bid.adding, ask.adding) : bid.adding + ask.adding,
+          market.markPrice,
+        ),
       0n,
     );
   const scale =
@@ -270,5 +288,5 @@ export const planQuotes = (
     bid: planSide(bid, scale, settings, blocked),
     ask: planSide(ask, scale, settings, blocked),
   }));
-  return capOrders(plans, MAX_RESTING_ORDERS);
+  return capOrders(plans, Math.max(maxOrders, 0));
 };
