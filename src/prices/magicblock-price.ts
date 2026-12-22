@@ -1,6 +1,7 @@
 import { type AccountInfo, PublicKey } from "@solana/web3.js";
 import type { Clock } from "../engine/clock.js";
 import { SCALE_DECIMALS } from "../engine/money.js";
+import type { Market } from "../markets/catalogue.js";
 import { connectionTo, hangUp } from "../rollup/connections.js";
 import { type Repeating, every } from "../scheduling/repeating.js";
 import {
@@ -48,6 +49,26 @@ export const magicblockPriceAddress = (feed: number): PublicKey =>
     new PublicKey(MAGICBLOCK_ORACLE_ID),
   )[0];
 
+/**
+ * What the reader knows of the feed it is reading beyond its address: the name it is refused by,
+ * and the decimals the feed stores where those are fixed. Without `decimals` any of 8, 5 or 3 is read.
+ */
+export interface FeedExpectation {
+  name: string;
+  decimals?: number;
+}
+
+/** The SOL/USD feed, which the maker has always followed. */
+const SOL_FEED: FeedExpectation = { name: "SOL/USD" };
+
+/** The feed of a catalogue market: its price account, read with the decimals the catalogue records. */
+export const marketFeed = (
+  market: Market,
+): { address: PublicKey; expectation: FeedExpectation } => ({
+  address: new PublicKey(market.feedAddress),
+  expectation: { name: `${market.symbol}/USD`, decimals: market.priceExponent },
+});
+
 export interface PriceAccount {
   data: Uint8Array;
   /** The program that owns the account, as base58. */
@@ -61,7 +82,11 @@ export interface PriceAccount {
  * discriminator and the verification level (Full) the expected ones, the feed id the account's own
  * address, the exponent +8, +5 or +3, and the price above zero. The confidence is always zero and is not read.
  */
-export const readMagicblockAccount = (account: PriceAccount, address: PublicKey): PriceReading => {
+export const readMagicblockAccount = (
+  account: PriceAccount,
+  address: PublicKey,
+  feed: FeedExpectation = SOL_FEED,
+): PriceReading => {
   const refused = (why: string): SourceRefused =>
     new SourceRefused(`the MagicBlock price account ${why}`);
   const { data } = account;
@@ -72,12 +97,17 @@ export const readMagicblockAccount = (account: PriceAccount, address: PublicKey)
   if (DISCRIMINATOR.some((byte, at) => data[at] !== byte)) throw refused("is not a price update");
   if (data[VERIFICATION_AT] !== FULL) throw refused("is not fully verified");
   if (!Buffer.from(data.subarray(FEED_ID_AT, FEED_ID_AT + 32)).equals(address.toBuffer())) {
-    throw refused("is not the SOL/USD feed");
+    throw refused(`is not the ${feed.name} feed`);
   }
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const decimals = view.getInt32(EXPONENT_AT, true);
   if (!FEED_DECIMALS.includes(decimals)) {
     throw refused("has an exponent other than 8, 5 or 3 decimals");
+  }
+  if (feed.decimals !== undefined && decimals !== feed.decimals) {
+    throw refused(
+      `stores ${decimals} decimals, not the ${feed.decimals} the ${feed.name} feed has`,
+    );
   }
   const price = feedPriceToScaled(view.getBigInt64(PRICE_AT, true), decimals);
   if (price <= 0n) throw refused("holds a price that is not above zero");
@@ -141,6 +171,7 @@ export class MagicblockPrice {
     private readonly address: PublicKey,
     private readonly connect: () => PriceAccountLink,
     private readonly clock: Clock,
+    private readonly feed: FeedExpectation = SOL_FEED,
   ) {}
 
   /** The newest good price, or a refusal saying why there is none. */
@@ -184,7 +215,7 @@ export class MagicblockPrice {
 
   private accept(account: PriceAccount): void {
     try {
-      const reading = readMagicblockAccount(account, this.address);
+      const reading = readMagicblockAccount(account, this.address, this.feed);
       if (this.reading && reading.atMs < this.reading.atMs) return;
       this.reading = reading;
     } catch (error) {

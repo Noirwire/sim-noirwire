@@ -26,15 +26,17 @@ import {
   rollupPriceLink,
 } from "../prices/magicblock-price.js";
 import {
-  MarketReferences,
   ReferencePrice,
   type ReferenceReader,
   referenceSources,
 } from "../prices/reference-price.js";
 import type { CurveBook, CurveState } from "../markets/curve-book.js";
+import { marketByPerpetualId } from "../markets/catalogue.js";
+import { closedWhen } from "../markets/sessions.js";
 import { type Repeating, every } from "../scheduling/repeating.js";
 import { KeeperHeartbeat, type KeeperProblemSource } from "./keeper-heartbeat.js";
 import { NetworkKeeperHeartbeat, keeperSources } from "./keeper-network-heartbeat.js";
+import { REFERENCE_BASE_TOKEN, wireMarketReferences } from "./market-references.js";
 import { TradingWatch } from "./trading-watch.js";
 import type { BotSizes, VenueWiring } from "./venue-wiring.js";
 
@@ -42,8 +44,6 @@ const MAKER_QUOTE_PER_POSITION_LIMIT = 4n;
 const SPOT_MAKER_BASE_PER_TAKER_BASE = 10n;
 /** The funding updater decides by its own clock whether an update is due; this is how often it looks. */
 const FUNDING_CHECK_AT_MOST_EVERY_MS = 5_000;
-/** The market whose price the reference sources give. */
-const REFERENCE_BASE_TOKEN = "SOL";
 /** A read of the venue's markets, or of the keeper's heartbeat file, that takes longer than this counts as failed. */
 const MARKETS_READ_DEADLINE_MS = 10_000;
 const MARKET_NOT_READ_YET = "the market has not been read yet";
@@ -172,7 +172,12 @@ const hedgeController = (
   });
 };
 
-/** The risk rules for one maker. They know the SOL price only, so they cover SOL perpetuals only. */
+/**
+ * The risk rules for one perpetual maker, over that market's own reference price. The hedge is
+ * SOL's alone (the hedge venue trades SOL), so any other market runs the loss limits, the kill
+ * switch, the price-move and mark-lag pulls and the keeper rule with no hedge behind them. A
+ * market that is not open all day pulls its quotes while its session is shut or reopening.
+ */
 const makerSafety = (
   market: MarketConfig,
   ledger: MakerLedger,
@@ -182,13 +187,14 @@ const makerSafety = (
   keeper: KeeperProblemSource,
   hedge?: HedgeGate,
 ): MakerSafety => {
-  if (market.kind !== "perp" || market.base !== REFERENCE_BASE_TOKEN) {
+  if (market.kind !== "perp") {
     throw new Error(
-      `HOUSE_MAKER_RISK_RULES cannot cover ${market.id}: the risk rules need a reference price, ` +
-        "and this service has one for SOL perpetuals only. Leave the market out of the deployment.",
+      `HOUSE_MAKER_RISK_RULES cannot cover ${market.id}: the risk rules are written for ` +
+        "perpetuals only. Leave the market out of the deployment.",
     );
   }
   const voice = makerVoice(problems);
+  const listed = marketByPerpetualId(market.id);
   return new MakerSafety({
     reference,
     risk: new MakerRisk(ledger, systemClock, market.id, voice),
@@ -198,6 +204,7 @@ const makerSafety = (
     market: market.id,
     hedge,
     keeper,
+    marketClosed: listed && closedWhen(listed),
   });
 };
 
@@ -330,15 +337,18 @@ export const openBots = async (
           maxAgeMs: config.MAGICBLOCK_MAX_AGE_MS,
         })
       : new ReferencePrice(referenceSources(), systemClock);
-  const reference =
+  const { ROLLUP_RPC_URL: rollupRpcUrl, ROLLUP_WS_URL: rollupWsUrl } = config;
+  const wired =
     solReference &&
-    new MarketReferences(
-      new Map(
-        botMarkets
-          .filter((market) => market.base === REFERENCE_BASE_TOKEN)
-          .map((market) => [market.id, solReference]),
-      ),
-    );
+    wireMarketReferences(botMarkets, solReference, {
+      link:
+        rollupRpcUrl && rollupWsUrl
+          ? (address) => rollupPriceLink(rollupRpcUrl, rollupWsUrl, address)
+          : undefined,
+      maxAgeMs: config.MAGICBLOCK_MAX_AGE_MS,
+      clock: systemClock,
+    });
+  const reference = wired?.references ?? null;
   const control = new MakerControl(controlPath(config.DATA_DIR));
   const afterRequote = config.HEALTHCHECK_URL
     ? healthPing(config.HEALTHCHECK_URL, problems)
@@ -363,7 +373,7 @@ export const openBots = async (
       );
     }
     const hedge =
-      config.HEDGE_ENABLED && reference && ledger
+      config.HEDGE_ENABLED && reference && ledger && market.base === REFERENCE_BASE_TOKEN
         ? hedgeController(config, market, ledger, reference, botVenue, hedgeVenue, problems)
         : undefined;
     if (ledger) ledgers.push({ market: market.id, ledger });
@@ -457,6 +467,7 @@ export const openBots = async (
       ),
     ];
     if (magicblock) loops.push(magicblock.follow());
+    for (const feed of wired?.feeds ?? []) loops.push(feed.follow());
     if (watch) {
       watch.resume();
       markNotRead();
