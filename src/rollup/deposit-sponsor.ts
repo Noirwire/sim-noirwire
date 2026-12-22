@@ -30,7 +30,7 @@ const SIGNATURE_BYTES = 64;
 const HEALTH_CACHE_MS = 15_000;
 const BASE_FEE_LAMPORTS = 5_000n;
 /** The rent of a token account, which the create instruction may make at the sponsor's expense. */
-const ACCOUNT_RENT_LAMPORTS = 2_039_280n;
+const ACCOUNT_RENT_LAMPORTS = 754_475n;
 /** A signature the sponsor gave out can land until its blockhash expires, about 150 slots. */
 const RESERVATION_MS = 120_000;
 const BUDGET_WINDOW_MS = PROMISE_WINDOW_MS;

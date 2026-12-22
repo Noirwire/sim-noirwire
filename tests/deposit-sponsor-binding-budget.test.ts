@@ -36,7 +36,7 @@ const PRIORITY_FEE = 600n;
 const FUND_FEES = 15_000n + PRIORITY_FEE;
 /** A return has two signatures at 5000. */
 const RETURN_FEES = 10_000n + PRIORITY_FEE;
-const RENT = 2_039_280n;
+const RENT = 754_475n;
 /** A fund with the account's rent, for a transaction that makes the account. */
 const WITH_RENT = FUND_FEES + RENT;
 /** The helper fund at the caps: the most priority fee on top of the base fees. */

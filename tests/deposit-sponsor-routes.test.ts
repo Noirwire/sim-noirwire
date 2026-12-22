@@ -190,7 +190,7 @@ describe("the sponsor routes while the sponsor is not set up", () => {
     expect(config.DEPOSIT_SPONSOR_SECRET_KEY_FILE).toBeUndefined();
     expect(config.DEPOSIT_SPONSOR_FEE_ATOMS).toBe(10_000);
     expect(config.DEPOSIT_SPONSOR_MIN_ATOMS).toBe(1_000_000);
-    expect(config.DEPOSIT_SPONSOR_RENT_FEE_ATOMS).toBe(150_000);
+    expect(config.DEPOSIT_SPONSOR_RENT_FEE_ATOMS).toBe(50_000);
     expect(config.DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS).toBe(1_000_000);
     expect(config.DEPOSIT_SPONSOR_HOURLY_LAMPORTS).toBe(100_000_000);
     expect(config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER).toBe(2);

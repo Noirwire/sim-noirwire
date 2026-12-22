@@ -196,9 +196,9 @@ const envSchema = z.object({
   /**
    * What a transaction that makes a USDC account (the deposit key's, or the receiving wallet's on a return) pays the sponsor on top,
    * in USDC atoms. It covers the account's rent, which whoever controls the account could otherwise collect by closing it.
-   * 150000 is 0.15 USDC, which covers that rent (0.00203928 SOL) while SOL is under about 73 USD.
+   * 50000 is 0.05 USDC, which covers that rent (0.000754475 SOL) while SOL is under about 66 USD.
    */
-  DEPOSIT_SPONSOR_RENT_FEE_ATOMS: positiveInt(150_000),
+  DEPOSIT_SPONSOR_RENT_FEE_ATOMS: positiveInt(50_000),
   /** The least a sponsored deposit moves to the deposit key, in USDC atoms. 1000000 is 1 USDC. */
   DEPOSIT_SPONSOR_MIN_ATOMS: positiveInt(1_000_000),
   /**
