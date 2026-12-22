@@ -1,6 +1,6 @@
 import { type AccountInfo, PublicKey } from "@solana/web3.js";
 import type { Clock } from "../engine/clock.js";
-import { SCALE } from "../engine/money.js";
+import { SCALE_DECIMALS } from "../engine/money.js";
 import { connectionTo, hangUp } from "../rollup/connections.js";
 import { type Repeating, every } from "../scheduling/repeating.js";
 import {
@@ -27,8 +27,19 @@ const FEED_ID_AT = 41;
 const PRICE_AT = 73;
 const EXPONENT_AT = 89;
 const PUBLISH_TIME_AT = 93;
-/** The exponent field holds the number of decimals, positive: 8 for 10^-8. */
-const STORED_DECIMALS = 8;
+/** The exponent field holds the number of decimals, positive: 8 for 10^-8. A feed storing any other number is refused. */
+export const FEED_DECIMALS: readonly number[] = [8, 5, 3];
+
+/**
+ * A raw feed price of `decimals` stored decimals as this service's price (scaled by 1e6), in
+ * integers only. A feed of 5 or 3 decimals is coarser than the scale and converts exactly. A
+ * feed of 8 decimals is finer, so the last two digits are dropped by rounding toward zero: for
+ * a positive price that is rounding down, to the largest scaled price not above the feed's.
+ */
+export const feedPriceToScaled = (raw: bigint, decimals: number): bigint =>
+  decimals >= SCALE_DECIMALS
+    ? raw / 10n ** BigInt(decimals - SCALE_DECIMALS)
+    : raw * 10n ** BigInt(SCALE_DECIMALS - decimals);
 
 /** The address of the oracle's price account for feed number `feed`. It lives inside the rollup only. */
 export const magicblockPriceAddress = (feed: number): PublicKey =>
@@ -48,7 +59,7 @@ export interface PriceAccount {
  * `PriceUpdateV3`, read byte by byte, little endian, in the way the
  * order book program reads it: the owner must be the oracle program, the size exactly 134 or exactly 144 bytes, the
  * discriminator and the verification level (Full) the expected ones, the feed id the account's own
- * address, the exponent +8, and the price above zero. The confidence is always zero and is not read.
+ * address, the exponent +8, +5 or +3, and the price above zero. The confidence is always zero and is not read.
  */
 export const readMagicblockAccount = (account: PriceAccount, address: PublicKey): PriceReading => {
   const refused = (why: string): SourceRefused =>
@@ -64,10 +75,11 @@ export const readMagicblockAccount = (account: PriceAccount, address: PublicKey)
     throw refused("is not the SOL/USD feed");
   }
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  if (view.getInt32(EXPONENT_AT, true) !== STORED_DECIMALS) {
-    throw refused("has an exponent other than 8 decimals");
+  const decimals = view.getInt32(EXPONENT_AT, true);
+  if (!FEED_DECIMALS.includes(decimals)) {
+    throw refused("has an exponent other than 8, 5 or 3 decimals");
   }
-  const price = (view.getBigInt64(PRICE_AT, true) * SCALE) / 10n ** BigInt(STORED_DECIMALS);
+  const price = feedPriceToScaled(view.getBigInt64(PRICE_AT, true), decimals);
   if (price <= 0n) throw refused("holds a price that is not above zero");
   return {
     source: "MagicBlock",
