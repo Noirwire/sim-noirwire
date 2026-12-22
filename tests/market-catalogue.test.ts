@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MARKET_CATALOGUE, marketById, marketBySymbol } from "../src/markets/catalogue.js";
+import { MARKET_CATALOGUE, marketBySymbol } from "../src/markets/catalogue.js";
 import { SOL_USD_FEED_NUMBER, magicblockPriceAddress } from "../src/prices/magicblock-price.js";
 
 const FEED_NUMBERS: Record<string, number> = {
@@ -24,15 +24,15 @@ describe("the market catalogue", () => {
     }
   });
 
-  it("looks a market up by id and by symbol, and finds nothing for an unknown one", () => {
-    expect(marketById(4)?.symbol).toBe("NVDA");
+  it("looks a market up by symbol, and finds nothing for an unknown one", () => {
+    expect(marketBySymbol("NVDA")?.id).toBe(4);
     expect(marketBySymbol("XAG")?.id).toBe(10);
-    expect(marketById(99)).toBeUndefined();
     expect(marketBySymbol("MSFT")).toBeUndefined();
   });
 
   it("keeps SOL at id 0 with the feed and exponent the bot already reads", () => {
-    const sol = marketById(0);
+    const sol = marketBySymbol("SOL");
+    expect(sol?.id).toBe(0);
     expect(sol?.symbol).toBe("SOL");
     expect(sol?.feedAddress).toBe(magicblockPriceAddress(SOL_USD_FEED_NUMBER).toBase58());
     expect(sol?.priceExponent).toBe(8);

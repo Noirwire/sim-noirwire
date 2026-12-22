@@ -13,6 +13,7 @@ import {
   exposureOf,
   marketInput,
   notionalAtMark,
+  ordersIn,
   plainJson,
   planOf,
   quotesOf,
@@ -53,9 +54,6 @@ const randomCase = (seed: number): { account: MakerAccount; markets: MarketInput
 };
 
 const SEEDS = Array.from({ length: 300 }, (_, index) => index + 1);
-
-const ordersIn = (plans: readonly MarketPlan[]): number =>
-  plans.reduce((sum, plan) => sum + quotesOf(plan.bid).length + quotesOf(plan.ask).length, 0);
 
 const sides = (plan: MarketPlan): [string, SidePlan][] => [
   ["buy", plan.bid],

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { Venue } from "../src/engine/types.js";
 import { MARKET_CATALOGUE } from "../src/markets/catalogue.js";
 import { seededRandom } from "./quote-plan-helpers.js";
 import {
@@ -8,6 +7,7 @@ import {
   breachesOf,
   buildHouse,
   closesWithSessions,
+  failingCancels,
 } from "./shared-house-helpers.js";
 
 const VERDICTS: readonly Verdict[] = [
@@ -19,22 +19,6 @@ const VERDICTS: readonly Verdict[] = [
   "stood-down",
   "no-reference",
 ];
-
-const failingCancels =
-  (failing: Set<string>) =>
-  (venue: Venue): Venue =>
-    new Proxy(venue, {
-      get(target, property, receiver) {
-        const value = Reflect.get(target, property, receiver);
-        if (property === "cancelAll") {
-          return async (trader: string, market: string) => {
-            if (failing.has(market)) throw new Error("the cancel was not answered");
-            return (value as Venue["cancelAll"]).call(target, trader, market);
-          };
-        }
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
 
 describe("the shared house against the memory venue over random cycles", () => {
   it("holds the order limit, the margin, the caps and the grid after every cycle", async () => {

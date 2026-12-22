@@ -252,9 +252,6 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
   }),
 ]);
 
-export const marketById = (id: number): Market | undefined =>
-  MARKET_CATALOGUE.find((entry) => entry.id === id);
-
 /** The catalogue entry of the perpetual the bot and the HTTP routes call `marketId`. */
 export const marketByPerpetualId = (marketId: MarketId): Market | undefined =>
   MARKET_CATALOGUE.find((entry) => entry.trading.marketId === marketId);

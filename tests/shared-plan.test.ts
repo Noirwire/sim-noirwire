@@ -20,6 +20,7 @@ import {
   elevenMarkets,
   marketInput,
   notionalAtMark,
+  ordersIn,
   planOf,
   quotesOf,
   seededRandom,
@@ -28,10 +29,7 @@ import {
 } from "./quote-plan-helpers.js";
 
 const MARK = usdc(100);
-const units = (amount: number): bigint => BigInt(Math.round(amount * 1_000_000));
-
-const ordersIn = (plans: readonly MarketPlan[]): number =>
-  plans.reduce((sum, plan) => sum + quotesOf(plan.bid).length + quotesOf(plan.ask).length, 0);
+const units = usdc;
 
 /** The planner's own answer for eleven flat markets, worst case over every market at once. */
 const worstOf = (markets: readonly MarketInput[], plans: readonly MarketPlan[]): bigint =>

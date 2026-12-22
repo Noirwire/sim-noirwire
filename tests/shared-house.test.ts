@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { MARKET_CATALOGUE } from "../src/markets/catalogue.js";
 import { SCALE } from "../src/engine/money.js";
-import type { Venue } from "../src/engine/types.js";
 import { houseSeatTraderKey } from "../src/bots/bot-traders.js";
 import { dollars } from "./helpers.js";
 import {
   breachesOf,
   buildHouse,
   closesWithSessions,
+  failingCancels,
   restingBy,
   type House,
 } from "./shared-house-helpers.js";
@@ -175,23 +175,6 @@ describe("a fill that uses margin", () => {
     expect(await orderCount(house)).toBeLessThanOrEqual(56);
   });
 });
-
-/** A venue whose cancel of the named markets fails while `failing` holds them. */
-const failingCancels =
-  (failing: Set<string>) =>
-  (venue: Venue): Venue =>
-    new Proxy(venue, {
-      get(target, property, receiver) {
-        const value = Reflect.get(target, property, receiver);
-        if (property === "cancelAll") {
-          return async (trader: string, market: string) => {
-            if (failing.has(market)) throw new Error("the cancel was not answered");
-            return (value as Venue["cancelAll"]).call(target, trader, market);
-          };
-        }
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
 
 describe("a cancel that fails", () => {
   it("leaves its orders counted, skips its placements, and plans the others within what is free", async () => {

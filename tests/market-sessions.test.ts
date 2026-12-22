@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Market, marketBySymbol } from "../src/markets/catalogue.js";
-import { REOPENING_QUIET_MS, nextChange, sessionState } from "../src/markets/sessions.js";
+import { REOPENING_QUIET_MS, sessionState } from "../src/markets/sessions.js";
 
 const at = (utc: string): number => Date.parse(`${utc}Z`);
 
@@ -66,15 +66,6 @@ describe("the sessions of a US stock", () => {
     expect(sessionState(NVDA, opened + REOPENING_QUIET_MS - 1)).toBe("reopening");
     expect(sessionState(NVDA, opened + REOPENING_QUIET_MS)).toBe("open");
   });
-
-  it("finds the next change across a weekend", () => {
-    expect(nextChange(NVDA, at("2026-12-18T17:00:00"))).toBe(at("2026-12-19T01:00:00"));
-    expect(nextChange(NVDA, at("2026-12-19T17:00:00"))).toBe(at("2026-12-21T01:00:00"));
-  });
-
-  it("finds the next change across a holiday", () => {
-    expect(nextChange(NVDA, at("2026-12-24T19:00:00"))).toBe(at("2026-12-28T01:00:00"));
-  });
 });
 
 describe("the sessions of gold and silver", () => {
@@ -89,14 +80,12 @@ describe("the sessions of gold and silver", () => {
     expect(sessionState(GOLD, at("2026-12-18T21:59:00"))).toBe("open");
     expect(sessionState(GOLD, at("2026-12-18T22:00:00"))).toBe("closed");
     expect(sessionState(GOLD, at("2026-12-20T22:59:00"))).toBe("closed");
-    expect(nextChange(GOLD, at("2026-12-19T12:00:00"))).toBe(at("2026-12-20T23:00:00"));
   });
 
   it("stops at 13:45 on 2026-12-24 and stays closed through Christmas Day", () => {
     expect(sessionState(GOLD, at("2026-12-24T18:44:00"))).toBe("open");
     expect(sessionState(GOLD, at("2026-12-24T18:45:00"))).toBe("closed");
     expect(sessionState(GOLD, at("2026-12-25T17:00:00"))).toBe("closed");
-    expect(nextChange(GOLD, at("2026-12-24T19:00:00"))).toBe(at("2026-12-27T23:00:00"));
   });
 });
 
@@ -106,6 +95,5 @@ describe("the markets that never close", () => {
       expect(sessionState(SOL, instant)).toBe("open");
       expect(sessionState(SPY, instant)).toBe("open");
     }
-    expect(nextChange(SOL, at("2026-12-19T17:00:00"))).toBeNull();
   });
 });

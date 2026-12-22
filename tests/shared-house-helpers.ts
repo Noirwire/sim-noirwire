@@ -45,6 +45,23 @@ export const configOf = (market: Market): MarketConfig => ({
   maxStalePriceMs: market.trading.maxStalePriceMs,
 });
 
+/** A venue whose cancel of the named markets fails while `failing` holds them. */
+export const failingCancels =
+  (failing: Set<string>) =>
+  (venue: Venue): Venue =>
+    new Proxy(venue, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (property === "cancelAll") {
+          return async (trader: string, market: string) => {
+            if (failing.has(market)) throw new Error("the cancel was not answered");
+            return (value as Venue["cancelAll"]).call(target, trader, market);
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
 export type Verdict = "quote" | "closed" | "stood-down" | "no-reference";
 
 /** Which catalogue markets stop trading when the stock and metals sessions close. */

@@ -1,9 +1,13 @@
-import { SCALE, absBigInt, maxBigInt } from "../engine/money.js";
+import { absBigInt, maxBigInt } from "../engine/money.js";
 import {
   DEFAULT_GLOBAL_SETTINGS,
   MAX_RESTING_ORDERS,
   budgetOf,
+  capacityOf,
+  heldNotional,
+  notionalOf,
   planQuotes,
+  quotesOf,
   type GlobalSettings,
   type MakerAccount,
   type MarketInput,
@@ -34,8 +38,6 @@ export interface SharedPlanInput {
   otherOrders: number;
 }
 
-const notionalOf = (units: bigint, price: bigint): bigint => (units * price) / SCALE;
-
 const unitsIn = (quotes: readonly { side: string; size: bigint }[], side: string): bigint =>
   quotes.filter((quote) => quote.side === side).reduce((sum, quote) => sum + quote.size, 0n);
 
@@ -53,20 +55,6 @@ export const worstCaseNotional = (
   const sold = absBigInt(position - askUnits);
   return notionalOf(bought > sold ? bought : sold, price);
 };
-
-const quotesOf = (side: SidePlan): PlannedQuote[] => ("quotes" in side ? side.quotes : []);
-
-/** The notional the seat's equity carries at its leverage, none for an equity that is gone. */
-const capacityOf = (account: MakerAccount): bigint =>
-  account.equity > 0n
-    ? (account.equity * BigInt(Math.round(account.maxLeverage * 1_000))) / 1_000n
-    : 0n;
-
-const heldNotional = (markets: readonly MarketInput[]): bigint =>
-  markets.reduce(
-    (sum, market) => sum + notionalOf(absBigInt(market.position), market.markPrice),
-    0n,
-  );
 
 const ordersOf = (plans: readonly MarketPlan[]): number =>
   plans.reduce((sum, plan) => sum + quotesOf(plan.bid).length + quotesOf(plan.ask).length, 0);

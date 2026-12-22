@@ -34,8 +34,10 @@ export const toChainPrice = (units: MarketUnits, simPrice: bigint): bigint | nul
   simPrice % units.lotsPerUnit === 0n ? simPrice / units.lotsPerUnit : null;
 
 /** Null when the size is not a whole number of lots. */
-export const toChainSize = (units: MarketUnits, simSize: bigint): bigint | null =>
-  (simSize * units.lotsPerUnit) % SCALE === 0n ? (simSize * units.lotsPerUnit) / SCALE : null;
+export const toChainSize = (units: MarketUnits, simSize: bigint): bigint | null => {
+  const scaledLots = simSize * units.lotsPerUnit;
+  return scaledLots % SCALE === 0n ? scaledLots / SCALE : null;
+};
 
 export const toSimAmount = (atoms: bigint, decimals: number): bigint =>
   decimals >= SCALE_DECIMALS

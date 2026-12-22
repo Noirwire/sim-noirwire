@@ -8,10 +8,10 @@ import type {
   Venue,
 } from "../engine/types.js";
 import {
+  quotesOf,
   type GlobalSettings,
   type MarketInput,
   type MarketPlan,
-  type SidePlan,
 } from "../markets/quote-plan.js";
 import {
   type KeptOrders,
@@ -49,8 +49,6 @@ interface Cycle {
   standing: (market: MarketId) => KeptOrders["orders"];
   ids: (market: MarketId) => number;
 }
-
-const quotesOf = (side: SidePlan): PlannedLadder["bid"] => ("quotes" in side ? side.quotes : []);
 
 const ladderOf = (plan: MarketPlan | undefined): PlannedLadder => ({
   bid: plan ? quotesOf(plan.bid) : [],

@@ -221,13 +221,3 @@ export const sessionState = (market: Market, nowMs: number): SessionState => {
  */
 export const closedWhen = (market: Market): ((nowMs: number) => boolean) | undefined =>
   market.session === "always-open" ? undefined : (nowMs) => sessionState(market, nowMs) !== "open";
-
-/** When the market next opens or closes after `nowMs`, or null for a market that never closes. */
-export const nextChange = (market: Market, nowMs: number): number | null => {
-  const template = templateOf(market);
-  if (!template) return null;
-  const runs = openRunsAround(template, nowMs);
-  const current = runContaining(runs, nowMs);
-  if (current) return current.end;
-  return runs.find(({ start }) => start > nowMs)?.start ?? null;
-};

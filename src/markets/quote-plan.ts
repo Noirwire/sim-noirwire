@@ -27,10 +27,20 @@ const BPS_MILLI_DENOMINATOR = 10_000n * MILLI;
 
 const toMilli = (value: number): bigint => BigInt(Math.round(value * 1_000));
 
-const notionalOf = (units: bigint, price: bigint): bigint => (units * price) / SCALE;
+export const notionalOf = (units: bigint, price: bigint): bigint => (units * price) / SCALE;
 
 const unitsOf = (notional: bigint, price: bigint): bigint =>
   price > 0n ? (notional * SCALE) / price : 0n;
+
+/** The notional the account's equity carries at its leverage, none for an equity that is gone. */
+export const capacityOf = (account: MakerAccount): bigint =>
+  account.equity > 0n ? (account.equity * toMilli(account.maxLeverage)) / MILLI : 0n;
+
+export const heldNotional = (markets: readonly MarketInput[]): bigint =>
+  markets.reduce(
+    (sum, market) => sum + notionalOf(absBigInt(market.position), market.markPrice),
+    0n,
+  );
 
 export interface Budget {
   /** The notional the maker may still add: the quotable capacity less the positions and what is reserved. */
@@ -43,13 +53,8 @@ export const budgetOf = (
   markets: readonly MarketInput[],
   settings: GlobalSettings,
 ): Budget => {
-  const capacity =
-    account.equity > 0n ? (account.equity * toMilli(account.maxLeverage)) / MILLI : 0n;
-  const used = markets.reduce(
-    (sum, market) => sum + notionalOf(absBigInt(market.position), market.markPrice),
-    account.reserved ?? 0n,
-  );
-  const quotable = (capacity * (MILLI - toMilli(settings.keptFreeFraction))) / MILLI;
+  const used = heldNotional(markets) + (account.reserved ?? 0n);
+  const quotable = (capacityOf(account) * (MILLI - toMilli(settings.keptFreeFraction))) / MILLI;
   return {
     headroom: maxBigInt(quotable - used, 0n),
     softZone: (quotable * toMilli(settings.softZoneFraction)) / MILLI,
@@ -207,7 +212,7 @@ interface Ladders {
   dropped: number;
 }
 
-const quotesIn = (side: SidePlan): PlannedQuote[] => ("quotes" in side ? [...side.quotes] : []);
+export const quotesOf = (side: SidePlan): PlannedQuote[] => ("quotes" in side ? side.quotes : []);
 
 const sideAfterCap = (original: SidePlan, kept: PlannedQuote[]): SidePlan =>
   kept.length > 0 ? { quotes: kept } : "reason" in original ? original : { reason: "order-cap" };
@@ -220,8 +225,8 @@ const sideAfterCap = (original: SidePlan, kept: PlannedQuote[]): SidePlan =>
 const capOrders = (plans: readonly MarketPlan[], cap: number): MarketPlan[] => {
   const ladders = plans.map((plan): Ladders => ({
     plan,
-    bid: quotesIn(plan.bid),
-    ask: quotesIn(plan.ask),
+    bid: [...quotesOf(plan.bid)],
+    ask: [...quotesOf(plan.ask)],
     dropped: 0,
   }));
   let total = ladders.reduce((sum, { bid, ask }) => sum + bid.length + ask.length, 0);

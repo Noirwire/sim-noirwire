@@ -44,6 +44,9 @@ export const quotesOf = (side: SidePlan): PlannedQuote[] => ("quotes" in side ? 
 export const sizeOf = (side: SidePlan): bigint =>
   quotesOf(side).reduce((sum, quote) => sum + quote.size, 0n);
 
+export const ordersIn = (plans: readonly MarketPlan[]): number =>
+  plans.reduce((sum, plan) => sum + quotesOf(plan.bid).length + quotesOf(plan.ask).length, 0);
+
 export const notionalAtMark = (units: bigint, mark: bigint): bigint => (units * mark) / SCALE;
 
 export const exposureOf = (markets: readonly MarketInput[]): bigint =>

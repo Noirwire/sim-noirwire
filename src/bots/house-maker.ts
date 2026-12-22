@@ -29,7 +29,12 @@ import type { PlannedQuote } from "../markets/quote-plan-types.js";
 import { withinDeadline } from "../scheduling/deadline.js";
 import { makerTraderKey } from "./bot-traders.js";
 import { MAKER_LIMITS } from "./maker-limits.js";
-import type { MakerSafety, Plan } from "./maker-safety.js";
+import {
+  MARKET_CLOSED_REASON,
+  type MakerSafety,
+  type MarketClosedCheck,
+  type Plan,
+} from "./maker-safety.js";
 import { type MakerLedger, StatePersistenceError, type UnresolvedHold } from "./maker-state.js";
 
 export interface HouseMakerOptions {
@@ -55,7 +60,7 @@ export interface HouseMakerOptions {
    * Whether the market is shut at `nowMs`, for a maker without the risk rules: while it is the maker
    * pulls its quotes and places none. With `safety` the same check is given to it instead.
    */
-  marketClosed?: (nowMs: number) => boolean;
+  marketClosed?: MarketClosedCheck;
   /** What the maker keeps across a restart. Without it, it remembers nothing. */
   ledger?: MakerLedger;
   /** Called after each requote that sent every order. It must not throw or wait: a heartbeat to an outside monitor. */
@@ -447,7 +452,7 @@ const sameShape = (last: SidesShape, next: SidesShape, thresholdBps: number): bo
 /** With no risk rules the maker quotes around the venue's mark, as it always has, while the market is open. */
 const aroundMark = (mark: bigint, closed: boolean): Plan =>
   closed
-    ? { action: "pull", reason: "the market is closed", marketClosed: true }
+    ? { action: "pull", reason: MARKET_CLOSED_REASON, marketClosed: true }
     : {
         action: "quote",
         centre: mark,

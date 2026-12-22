@@ -10,6 +10,11 @@ import { MAKER_LIMITS } from "./maker-limits.js";
 import type { ControlCommand, MakerControl } from "./maker-control.js";
 import type { MakerRisk, MakerVoice } from "./maker-risk.js";
 
+/** Whether the market is shut at `nowMs`. */
+export type MarketClosedCheck = (nowMs: number) => boolean;
+
+export const MARKET_CLOSED_REASON = "the market is closed";
+
 /** What the maker does this tick. */
 export type Plan =
   /** Quote nothing, and stay that way until an operator resumes it. */
@@ -136,7 +141,7 @@ export interface MakerSafetyOptions {
    * Whether the market is shut at `nowMs`, a reopening included. While it is the maker pulls its
    * quotes and places none, whatever the reference says. Without it the market is always open.
    */
-  marketClosed?: (nowMs: number) => boolean;
+  marketClosed?: MarketClosedCheck;
 }
 
 /**
@@ -189,7 +194,7 @@ export class MakerSafety {
     if (this.isStopped()) return this.stop();
     if (equity <= 0n) return this.pull("its seat holds no equity to quote with");
 
-    if (this.options.marketClosed?.(now)) return this.pull("the market is closed", false, true);
+    if (this.options.marketClosed?.(now)) return this.pull(MARKET_CLOSED_REASON, false, true);
     if (!reference.ok) return this.pull(reference.reason);
     this.history.record(now, reference.price);
     this.leftOut = reference.leftOut ?? [];

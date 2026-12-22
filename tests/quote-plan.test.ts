@@ -20,7 +20,7 @@ import {
 } from "./quote-plan-helpers.js";
 
 const MARK = usdc(100);
-const units = (amount: number): bigint => usdc(amount);
+const units = usdc;
 
 describe("a flat maker with one budget", () => {
   it("shows the configured size on both sides of nine markets at once", () => {
