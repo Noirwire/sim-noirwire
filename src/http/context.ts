@@ -5,6 +5,7 @@ import type { FundLedger } from "../data/fund-ledger.js";
 import type { StatsTracker } from "../data/stats.js";
 import type { TapeStore } from "../data/tape-store.js";
 import type { Venue } from "../engine/types.js";
+import type { CurveBook } from "../markets/curve-book.js";
 import type { QuestService } from "../quests/quest-service.js";
 import type { StartUp } from "../scheduling/start-up.js";
 import type { DepositSponsorDesk } from "../rollup/deposit-sponsor.js";
@@ -56,6 +57,8 @@ export interface AppContext extends Partial<RollupRoutes> {
   stats: StatsTracker;
   fundLedger: FundLedger;
   hub: Hub;
+  /** Present only when PUBLISH_PRICE_CURVE is on. */
+  curves?: CurveBook;
   /** Present only when DEPOSIT_SPONSOR_SECRET_KEY_FILE is set and this process serves the account desk. */
   depositSponsor?: DepositSponsorDesk;
   /** Whether anybody wants the service to be busy. */

@@ -116,6 +116,11 @@ const envSchema = z.object({
   MAGICBLOCK_MAX_AGE_MS: positiveInt(3_000),
   /** The maker follows the risk rules (`bots/maker-safety.ts`). Always on, and not switchable off, on mainnet. */
   HOUSE_MAKER_RISK_RULES: boolFlag("0"),
+  /**
+   * The house maker publishes the curve of its own resting orders: a `curve` message on the market's stream and
+   * `GET /v1/curve`. Off, neither exists. Perpetual markets only.
+   */
+  PUBLISH_PRICE_CURVE: onOffFlag("off"),
   /** Pinged after each good requote of the house maker, so an outside monitor notices when the pings stop. */
   HEALTHCHECK_URL: z.url().optional(),
   /** File the liquidation keeper writes the time of its last healthy sweep to. Required on mainnet for trading to count as ready. */

@@ -13,6 +13,7 @@ import { HedgeVenueLoadError, hedgeVenueFor } from "./hedge/venue-loader.js";
 import { Hub } from "./http/hub.js";
 import { buildServer } from "./http/server.js";
 import { firstLine } from "./logging/first-line.js";
+import { CurveBook } from "./markets/curve-book.js";
 import { ProblemLog } from "./logging/problem-log.js";
 import { JupiterPriceSource } from "./prices/jupiter-price-source.js";
 import { MARKETS_PRICED_BY, NVDAX_MINT, SOL_MINT } from "./prices/mints.js";
@@ -79,6 +80,9 @@ export const startApp = async (
     stats: new StatsTracker(config.STATS_LATENCY_WINDOW, latencyLabel(config)),
     hub: new Hub(),
   };
+  const curves = config.PUBLISH_PRICE_CURVE
+    ? new CurveBook(systemClock, (curve) => data.hub.broadcastCurve(curve))
+    : undefined;
   const fundLedger = new FundLedger({
     perIpLimit: config.FUND_IP_RATE_LIMIT,
     perIpWindowMs: config.FUND_IP_RATE_WINDOW_MS,
@@ -187,6 +191,7 @@ export const startApp = async (
           onRecovered: logRecovered,
         },
         hedgeVenue,
+        curves,
       );
     },
     wanted: () => activity.wanted(),
@@ -274,6 +279,7 @@ export const startApp = async (
     depositSponsor: depositSponsorDeskFor(config),
     venue: wiring.venue,
     ...data,
+    curves,
     problems: { onError: logError, onRecovered: logRecovered },
     fundLedger,
     ...wiring.rollupRoutes,

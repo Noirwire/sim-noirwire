@@ -1,6 +1,7 @@
 import type { Candle } from "../data/candles.js";
 import { toDecimalString } from "../engine/money.js";
 import type { Fill } from "../engine/types.js";
+import type { PriceCurve } from "../markets/price-curve.js";
 
 /** Every price, size and balance leaves as a plain decimal string, never a float or a raw bigint. */
 export const money = (value: bigint): string => toDecimalString(value);
@@ -19,6 +20,16 @@ export const serializeFill = (fill: Fill) => ({
   makerTag: tagString(fill.makerTag),
   timestampMs: fill.timestampMs,
   sequence: fill.sequence,
+});
+
+export const serializeCurve = (curve: PriceCurve) => ({
+  market: curve.market,
+  sequence: curve.sequence,
+  referencePrice: moneyOrNull(curve.referencePrice),
+  asOfMs: curve.asOfMs,
+  reason: curve.reason,
+  bids: curve.bids.map((level) => ({ price: money(level.price), size: money(level.size) })),
+  asks: curve.asks.map((level) => ({ price: money(level.price), size: money(level.size) })),
 });
 
 export const serializeCandle = (candle: Candle) => ({

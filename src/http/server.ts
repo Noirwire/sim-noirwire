@@ -7,6 +7,7 @@ import { systemClock } from "../engine/clock.js";
 import type { AppContext } from "./context.js";
 import { RateLimiter, SocketLimiter } from "./rate-limit.js";
 import { registerCandlesRoute } from "./routes/candles.js";
+import { registerCurveRoute } from "./routes/curve.js";
 import { registerDevTradingRoutes } from "./routes/dev-trading.js";
 import { registerDepositSponsorRoutes } from "./routes/deposit-sponsor.js";
 import { registerFundRoute } from "./routes/fund.js";
@@ -77,6 +78,7 @@ export const buildServer = async (ctx: AppContext): Promise<FastifyInstance> => 
     registerTapeRoute(app, ctx);
     registerCandlesRoute(app, ctx);
     registerStatsRoute(app, ctx);
+    if (ctx.curves) registerCurveRoute(app, ctx, ctx.curves);
     if (ctx.quests) registerQuestRoutes(app, ctx.quests);
   }
   if (servesAccountDesk(role)) {

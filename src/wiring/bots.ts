@@ -6,7 +6,7 @@ import { HedgeController, type HedgeGate } from "../hedge/hedge-controller.js";
 import type { HedgeVenue } from "../hedge/hedge-venue.js";
 import { UnknownOrderStore, hedgeOrderPath } from "../hedge/unknown-order-store.js";
 import { healthPing } from "../bots/health-ping.js";
-import { HouseMaker } from "../bots/house-maker.js";
+import { HouseMaker, type HouseMakerOptions } from "../bots/house-maker.js";
 import { Liquidator } from "../bots/liquidator.js";
 import { MakerControl, controlPath } from "../bots/maker-control.js";
 import { MakerRisk, type MakerVoice } from "../bots/maker-risk.js";
@@ -31,6 +31,7 @@ import {
   type ReferenceReader,
   referenceSources,
 } from "../prices/reference-price.js";
+import type { CurveBook, CurveState } from "../markets/curve-book.js";
 import { type Repeating, every } from "../scheduling/repeating.js";
 import { KeeperHeartbeat, type KeeperProblemSource } from "./keeper-heartbeat.js";
 import { NetworkKeeperHeartbeat, keeperSources } from "./keeper-network-heartbeat.js";
@@ -204,7 +205,7 @@ const houseMaker = (
   config: Config,
   market: MarketConfig,
   sizes: BotSizes,
-  extras: { safety?: MakerSafety; ledger?: MakerLedger; afterRequote?: () => void },
+  extras: Pick<HouseMakerOptions, "safety" | "ledger" | "afterRequote" | "onCurveState">,
 ): HouseMaker =>
   new HouseMaker({
     market: market.id,
@@ -302,6 +303,7 @@ export const openBots = async (
   wiring: VenueWiring,
   problems: BotProblems,
   hedgeVenue?: HedgeVenue,
+  curves?: CurveBook,
 ): Promise<OpenedBots> => {
   const { venue, botVenue, botMarkets } = wiring;
   const random = new SeededRandom(config.NOISE_TAKER_SEED);
@@ -370,7 +372,16 @@ export const openBots = async (
       reference && ledger
         ? makerSafety(market, ledger, reference, control, problems, keeper, hedge)
         : undefined;
-    const maker = houseMaker(config, market, sizes, { safety, ledger, afterRequote });
+    const onCurveState =
+      curves && market.kind === "perp"
+        ? (state: CurveState): void => curves.report(market.id, state)
+        : undefined;
+    const maker = houseMaker(config, market, sizes, {
+      safety,
+      ledger,
+      afterRequote,
+      onCurveState,
+    });
     await maker.ensureOpen(botVenue);
     makers.push(maker);
     if (config.NOISE_TAKERS_ENABLED) takers.push(noiseTaker(config, market, sizes, random));

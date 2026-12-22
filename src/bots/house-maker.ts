@@ -23,6 +23,8 @@ import type {
 import { ORDER_EXPIRY_TOO_NEAR, isNotSeated } from "../engine/venue-orders.js";
 import { VenueNotReady } from "../engine/venue-not-ready.js";
 import { firstLine } from "../logging/first-line.js";
+import type { CurveState } from "../markets/curve-book.js";
+import type { CurveReason, RestingOrder } from "../markets/price-curve.js";
 import { withinDeadline } from "../scheduling/deadline.js";
 import { makerTraderKey } from "./bot-traders.js";
 import { MAKER_LIMITS } from "./maker-limits.js";
@@ -54,6 +56,11 @@ export interface HouseMakerOptions {
   afterRequote?: () => void;
   /** How long a cancel may take before it counts as unconfirmed. */
   cancelDeadlineMs?: number;
+  /**
+   * Told what the maker has confirmed resting at the end of every tick, and why it shows nothing
+   * when it quotes nothing. Perpetuals only. It must not throw or wait. Without it nothing extra is read.
+   */
+  onCurveState?: (state: CurveState) => void;
 }
 
 /** A cancel the venue has not answered in this long is unconfirmed: the quotes may still stand. */
@@ -513,6 +520,8 @@ export class HouseMaker {
     this.epoch += 1;
     this.lastQuoted = null;
     this.emptySince = null;
+    // A stand-down reason set by the tick that withdraws is kept.
+    if (this.curve.reason === null) this.showNoLevels("paused");
     await this.cancelQuotes(venue);
     // Only once the venue has taken them off: a cancel that failed or never answered is tried again on the next tick.
     this.standing = false;
@@ -575,6 +584,30 @@ export class HouseMaker {
   }
 
   /**
+   * What the maker could still take on `side` before its position limit, the venue's position cap or
+   * the margin its equity gives is reached, in base units. Negative where one is already passed.
+   */
+  private sideHeadroom(
+    side: Side,
+    plan: Quoting,
+    market: MarketInfo,
+    seat: TraderState,
+    position: bigint,
+  ): bigint {
+    const limit = divScale(this.options.positionLimitNotional, plan.centre);
+    const equity = maxBigInt(seat.equity, 0n);
+    const affordable = divScale(
+      (equity * BigInt(market.maxLeverage) * BigInt(MAKER_LIMITS.overlapMarginShareBps)) /
+        BPS_PER_WHOLE,
+      market.markPrice ?? plan.centre,
+    );
+    const toward = side === "buy" ? position : -position;
+    const bounds = [limit - toward, affordable - toward];
+    if (market.positionCap !== undefined) bounds.push(market.positionCap - maxBigInt(toward, 0n));
+    return bounds.reduce(minBigInt);
+  }
+
+  /**
    * How much of the old orders may stand beside `orders`: what is left of the maker's position limit,
    * of the venue's position cap and of the margin its equity gives, once the new ladder has taken its
    * part of each, and half the open orders it allows itself for each side. The new ladder was cut to
@@ -587,23 +620,11 @@ export class HouseMaker {
     position: bigint,
     orders: NewOrder[],
   ): OverlapRoom {
-    const limit = divScale(this.options.positionLimitNotional, plan.centre);
-    const equity = maxBigInt(seat.equity, 0n);
-    const affordable = divScale(
-      (equity * BigInt(market.maxLeverage) * BigInt(MAKER_LIMITS.overlapMarginShareBps)) /
-        BPS_PER_WHOLE,
-      market.markPrice ?? plan.centre,
-    );
-    const cap = market.positionCap;
     const roomOn = (side: Side): bigint => {
-      const toward = side === "buy" ? position : -position;
-      const reach = maxBigInt(toward, 0n);
       const newTotal = orders
         .filter((order) => order.side === side)
         .reduce((sum, order) => sum + order.size, 0n);
-      const bounds = [limit - toward, affordable - toward];
-      if (cap !== undefined) bounds.push(cap - reach);
-      return maxBigInt(bounds.reduce(minBigInt) - newTotal, 0n);
+      return maxBigInt(this.sideHeadroom(side, plan, market, seat, position) - newTotal, 0n);
     };
     return {
       buy: roomOn("buy"),
@@ -761,7 +782,54 @@ export class HouseMaker {
       await this.tickOnce(venue);
     } catch (error) {
       this.quoting(`its last tick failed: ${firstLine(error)}`);
+      this.showNoLevels(this.hold === null ? "paused" : "stood-down");
+      this.options.onCurveState?.(this.curve);
       throw error;
+    }
+    const expired =
+      this.restingUntilMs !== null && this.options.clock.nowMs() > this.restingUntilMs;
+    if (this.curve.reason === null && expired) this.showNoLevels("paused");
+    this.options.onCurveState?.(this.curve);
+  }
+
+  /** What the maker confirmed resting as of the last tick: levels, or why there are none. */
+  private curve: CurveState = {
+    reason: "paused",
+    referencePrice: null,
+    resting: [],
+    headroom: null,
+  };
+
+  /** The maker has no levels to show, for `reason`, quoted around `referencePrice` where it has one. */
+  private showNoLevels(reason: CurveReason, referencePrice: bigint | null = null): void {
+    this.curve = { reason, referencePrice, resting: [], headroom: null };
+  }
+
+  /**
+   * The orders the venue reports standing, as the curve's levels, cut to what the maker could still
+   * fill: the same room each side has under its position limit, the venue's cap and its margin that
+   * the requote already works to. Without that read nothing is confirmed.
+   */
+  private async confirmCurve(
+    venue: Venue,
+    plan: Quoting,
+    market: MarketInfo,
+    standing: RestingOrder[],
+  ): Promise<void> {
+    if (!this.options.onCurveState) return;
+    try {
+      const seat = await venue.traderState(this.trader);
+      const position = this.inventory(seat);
+      const room = (side: Side): bigint =>
+        maxBigInt(this.sideHeadroom(side, plan, market, seat, position), 0n);
+      this.curve = {
+        reason: null,
+        referencePrice: plan.centre,
+        resting: standing,
+        headroom: { buy: room("buy"), sell: room("sell") },
+      };
+    } catch {
+      this.showNoLevels("paused", plan.centre);
     }
   }
 
@@ -774,6 +842,7 @@ export class HouseMaker {
     const market = (await venue.markets()).find((entry) => entry.id === this.options.market);
     if (!market || market.markPrice === null) {
       this.quoting("the market has no mark price");
+      this.showNoLevels("no-reference-price");
       return;
     }
     const mark = market.markPrice;
@@ -805,6 +874,7 @@ export class HouseMaker {
     }
     if (plan.action !== "quote") {
       this.quoting(plan.action === "pull" ? plan.reason : "it is stopped");
+      this.showNoLevels(plan.action === "pull" ? "paused" : "stood-down", mark);
       this.lastQuoted = null;
       this.emptySince = null;
       if (this.standing) await this.withdrawOrAlert(venue);
@@ -814,6 +884,7 @@ export class HouseMaker {
     // A held maker places only the order that flattens its position, which the program holds to reduce-only.
     if (held && !plan.flatten) {
       this.quoting("an order of unknown outcome holds it");
+      this.showNoLevels("stood-down", mark);
       this.lastQuoted = null;
       this.emptySince = null;
       if (heldProblem !== undefined) throw heldProblem;
@@ -841,6 +912,8 @@ export class HouseMaker {
       return;
     }
 
+    // Nothing is confirmed until the ladder is up: a tick that ends early shows no levels.
+    this.showNoLevels("paused", next.centre);
     // Old orders that stand beside the new ladder until it is up, or none where everything is cancelled first.
     const overlap = await this.overlapFor(venue, next, market);
     let orders: NewOrder[];
@@ -1001,13 +1074,22 @@ export class HouseMaker {
     const planned = sizesBySide(orders);
     const normal = !next.reduceOnly && !flattening;
     if (normal) {
+      const keptStanding = kept.filter((old) => !replaced(old.side));
       const standingNow = sizesBySide([
         ...resting,
-        ...kept
-          .filter((old) => !replaced(old.side))
-          .map((old) => ({ side: old.side, size: old.remainingSize })),
+        ...keptStanding.map((old) => ({ side: old.side, size: old.remainingSize })),
       ]);
       this.noteEmptySides(planned, standingNow, now);
+      await this.confirmCurve(venue, next, market, [
+        ...resting.flatMap((order) =>
+          order.price === undefined
+            ? []
+            : [{ side: order.side, price: order.price, size: order.size }],
+        ),
+        ...keptStanding.flatMap((old) =>
+          old.price === null ? [] : [{ side: old.side, price: old.price, size: old.remainingSize }],
+        ),
+      ]);
     } else {
       this.emptySince = null;
     }

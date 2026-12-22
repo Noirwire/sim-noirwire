@@ -1,7 +1,8 @@
 import type { Candle, CandleInterval } from "../data/candles.js";
 import type { PublicStats } from "../data/stats.js";
 import type { Fill, MarketId } from "../engine/types.js";
-import { money, serializeCandle, serializeFill } from "./serialize.js";
+import type { PriceCurve } from "../markets/price-curve.js";
+import { money, serializeCandle, serializeCurve, serializeFill } from "./serialize.js";
 
 interface Subscriber {
   market: MarketId;
@@ -17,7 +18,8 @@ type StreamMessage =
       interval: CandleInterval;
       candle: ReturnType<typeof serializeCandle>;
     }
-  | { type: "stats"; stats: ReturnType<typeof serializeStats> };
+  | { type: "stats"; stats: ReturnType<typeof serializeStats> }
+  | ({ type: "curve" } & ReturnType<typeof serializeCurve>);
 
 const serializeStats = (stats: PublicStats) => ({
   user: { orders: stats.user.orders, fills: stats.user.fills, volume: money(stats.user.volume) },
@@ -54,6 +56,10 @@ export class Hub {
 
   broadcastCandle(market: MarketId, interval: CandleInterval, candle: Candle): void {
     this.send({ type: "candle", market, interval, candle: serializeCandle(candle) }, market);
+  }
+
+  broadcastCurve(curve: PriceCurve): void {
+    this.send({ type: "curve", ...serializeCurve(curve) }, curve.market);
   }
 
   /** Stats go to every subscriber, whatever its market. */
