@@ -18,7 +18,9 @@ export const SOL_USD_FEED_NUMBER = 6;
 const MS_PER_SECOND = 1_000;
 /** The first eight bytes of SHA-256 of `account:PriceUpdateV3`. */
 const DISCRIMINATOR = [234, 161, 14, 36, 172, 239, 15, 232];
-const ACCOUNT_LEN = 134;
+const ORIGINAL_ACCOUNT_LEN = 134;
+/** The size MagicBlock grew every price account to on 2026-12-17; the fields read sit where they did. */
+const RESIZED_ACCOUNT_LEN = 144;
 const VERIFICATION_AT = 40;
 const FULL = 1;
 const FEED_ID_AT = 41;
@@ -44,7 +46,7 @@ export interface PriceAccount {
 /**
  * The price in a MagicBlock price account, or the reason it is not to be believed. The account is a
  * `PriceUpdateV3`, read byte by byte, little endian, in the way the
- * order book program reads it: the owner must be the oracle program, the size 134 bytes, the
+ * order book program reads it: the owner must be the oracle program, the size exactly 134 or exactly 144 bytes, the
  * discriminator and the verification level (Full) the expected ones, the feed id the account's own
  * address, the exponent +8, and the price above zero. The confidence is always zero and is not read.
  */
@@ -53,7 +55,9 @@ export const readMagicblockAccount = (account: PriceAccount, address: PublicKey)
     new SourceRefused(`the MagicBlock price account ${why}`);
   const { data } = account;
   if (account.owner !== MAGICBLOCK_ORACLE_ID) throw refused("is not owned by the oracle program");
-  if (data.length !== ACCOUNT_LEN) throw refused(`is ${data.length} bytes, not ${ACCOUNT_LEN}`);
+  if (data.length !== ORIGINAL_ACCOUNT_LEN && data.length !== RESIZED_ACCOUNT_LEN) {
+    throw refused(`is ${data.length} bytes, not ${ORIGINAL_ACCOUNT_LEN} or ${RESIZED_ACCOUNT_LEN}`);
+  }
   if (DISCRIMINATOR.some((byte, at) => data[at] !== byte)) throw refused("is not a price update");
   if (data[VERIFICATION_AT] !== FULL) throw refused("is not fully verified");
   if (!Buffer.from(data.subarray(FEED_ID_AT, FEED_ID_AT + 32)).equals(address.toBuffer())) {

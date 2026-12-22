@@ -463,7 +463,7 @@ oracle inside the rollup rather than from the exchanges' tickers: the SOL/USD ac
 
 - **Where it is read:** over the websocket at `ROLLUP_WS_URL`. While that socket says nothing for
   1 s, the account is read from `ROLLUP_RPC_URL` every 500 ms instead, until the socket speaks again.
-  The account must be owned by the oracle program, 134 bytes, the right discriminator, fully
+  The account must be owned by the oracle program, exactly 134 or exactly 144 bytes, the right discriminator, fully
   verified, carry its own address as feed id, an exponent of 8 decimals and a price above zero;
   an update that is not so clears the price and pulls the quotes.
 - **When the maker pulls:** the price is older than `MAGICBLOCK_MAX_AGE_MS` (3,000 by default,

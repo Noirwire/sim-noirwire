@@ -80,9 +80,33 @@ describe("the MagicBlock price account", () => {
   });
 
   it("refuses an account of any other size", () => {
-    refused({ ...goodAccount(), data: SOL.subarray(0, 133) }).toThrow("133 bytes, not 134");
-    refused({ ...goodAccount(), data: new Uint8Array([...SOL, 0]) }).toThrow("135 bytes");
-    refused({ ...goodAccount(), data: new Uint8Array(0) }).toThrow("0 bytes");
+    for (const length of [0, 133, 135, 143, 145]) {
+      const data = new Uint8Array(length);
+      data.set(SOL.subarray(0, length));
+      refused({ ...goodAccount(), data }).toThrow(`${length} bytes, not 134 or 144`);
+    }
+  });
+
+  /** The mainnet SOL/USD account as the rollup served it at 2026-12-21 17:20:30 UTC, 144 bytes. */
+  const captured = () =>
+    Uint8Array.from(
+      Buffer.from(
+        "eaa10e24acef0fe8000000000000000000000000000000000000000000000000000000000000000001c6ad3e841d9c0f248adff90cf776f839fd59f1cbd8ffbc8f9402883ea16e8420052d455501000000000000000000000008000000de5f296b00000000de5f296b000000000000000000000000000000000000000074227025000000008e7c9e99a2010000000000",
+        "hex",
+      ),
+    );
+  const served = {
+    source: "MagicBlock",
+    price: 57_255_641n,
+    atMs: 1_797_873_630_000,
+  };
+
+  it("reads the 144-byte account as the rollup served it, whatever its trailing bytes hold", () => {
+    expect(captured()).toHaveLength(144);
+    expect(readMagicblockAccount({ ...goodAccount(), data: captured() }, address)).toEqual(served);
+    const noisy = captured();
+    noisy.fill(0xab, 133);
+    expect(readMagicblockAccount({ ...goodAccount(), data: noisy }, address)).toEqual(served);
   });
 
   it("refuses another discriminator", () => {
