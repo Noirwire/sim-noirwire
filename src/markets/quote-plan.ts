@@ -1,0 +1,234 @@
+import {
+  SCALE,
+  absBigInt,
+  maxBigInt,
+  minBigInt,
+  roundDownToStep,
+  roundUpToStep,
+} from "../engine/money.js";
+import {
+  DEFAULT_GLOBAL_SETTINGS,
+  type GlobalSettings,
+  type MakerAccount,
+  type MarketInput,
+  type MarketPlan,
+  type NoQuoteReason,
+  type PlannedQuote,
+  type SidePlan,
+} from "./quote-plan-types.js";
+
+export * from "./quote-plan-types.js";
+
+type Side = "buy" | "sell";
+
+const MILLI = 1_000n;
+const BPS_MILLI_DENOMINATOR = 10_000n * MILLI;
+
+const toMilli = (value: number): bigint => BigInt(Math.round(value * 1_000));
+
+const notionalOf = (units: bigint, price: bigint): bigint => (units * price) / SCALE;
+
+const unitsOf = (notional: bigint, price: bigint): bigint =>
+  price > 0n ? (notional * SCALE) / price : 0n;
+
+interface Budget {
+  capacity: bigint;
+  used: bigint;
+  quotable: bigint;
+  headroom: bigint;
+  softZone: bigint;
+}
+
+const budgetOf = (
+  account: MakerAccount,
+  markets: readonly MarketInput[],
+  settings: GlobalSettings,
+): Budget => {
+  const capacity =
+    account.equity > 0n ? (account.equity * toMilli(account.maxLeverage)) / MILLI : 0n;
+  const used = markets.reduce(
+    (sum, market) => sum + notionalOf(absBigInt(market.position), market.markPrice),
+    0n,
+  );
+  const quotable = (capacity * (MILLI - toMilli(settings.keptFreeFraction))) / MILLI;
+  return {
+    capacity,
+    used,
+    quotable,
+    headroom: maxBigInt(quotable - used, 0n),
+    softZone: (quotable * toMilli(settings.softZoneFraction)) / MILLI,
+  };
+};
+
+/** The share of the exposure-increasing size kept, in thousandths: all of it until the soft zone, then in a straight line to nothing. */
+const keptMilli = (budget: Budget): bigint =>
+  budget.softZone <= 0n || budget.headroom >= budget.softZone
+    ? MILLI
+    : (budget.headroom * MILLI) / budget.softZone;
+
+const blockReason = (market: MarketInput, settings: GlobalSettings): NoQuoteReason | null => {
+  if (market.stopped) return "stopped";
+  if (market.session === "closed") return "closed-session";
+  if (market.session === "reopening") return "reopening";
+  if (market.markPrice <= 0n || market.priceAgeMs > settings.maxPriceAgeMs) return "stale-price";
+  return null;
+};
+
+/** The position as a share of its limit, signed, in thousandths and held within one. */
+const inventoryMilli = (market: MarketInput): bigint => {
+  const limit = market.settings.maxPosition;
+  if (limit <= 0n) return 0n;
+  const held = (notionalOf(market.position, market.markPrice) * MILLI) / limit;
+  return maxBigInt(-MILLI, minBigInt(held, MILLI));
+};
+
+const growsPosition = (side: Side, inventory: bigint): boolean =>
+  side === "buy" ? inventory > 0n : inventory < 0n;
+
+const reducibleUnits = (side: Side, position: bigint): bigint =>
+  side === "buy" ? maxBigInt(-position, 0n) : maxBigInt(position, 0n);
+
+/** How many units a side may add to the exposure before this market's position limit. */
+const roomUnits = (side: Side, market: MarketInput): bigint => {
+  const { position, markPrice, settings } = market;
+  const sameDirection = side === "buy" ? position >= 0n : position <= 0n;
+  const held = sameDirection ? notionalOf(absBigInt(position), markPrice) : 0n;
+  return unitsOf(maxBigInt(settings.maxPosition - held, 0n), markPrice);
+};
+
+interface SideDraft {
+  side: Side;
+  market: MarketInput;
+  /** Units that cut the position the maker holds: never reduced. */
+  reducing: bigint;
+  /** Units that add exposure, after the headroom and position limit: scaled again by the total cap. */
+  adding: bigint;
+  /** Why the side has nothing to show, should it come to nothing. */
+  empty: NoQuoteReason;
+  extraSpreadBps: number;
+}
+
+const draftSide = (
+  side: Side,
+  market: MarketInput,
+  budget: Budget,
+  settings: GlobalSettings,
+): SideDraft => {
+  const inventory = inventoryMilli(market);
+  const growing = growsPosition(side, inventory);
+  const skew = absBigInt(inventory);
+  const cut = growing ? (toMilli(settings.skewSizeCutFraction) * skew) / MILLI : 0n;
+  const wanted = (unitsOf(market.settings.sizePerSide, market.markPrice) * (MILLI - cut)) / MILLI;
+  const reducing = minBigInt(wanted, reducibleUnits(side, market.position));
+  const addable = minBigInt(roomUnits(side, market), unitsOf(budget.headroom, market.markPrice));
+  const adding = minBigInt(((wanted - reducing) * keptMilli(budget)) / MILLI, addable);
+  const noHeadroom = budget.headroom <= 0n;
+  return {
+    side,
+    market,
+    reducing,
+    adding,
+    empty: noHeadroom ? "no-headroom" : "position-limit",
+    extraSpreadBps: growing ? (settings.maxSkewBps * Number(skew)) / 1_000 : 0,
+  };
+};
+
+const widenedSpreadBps = (market: MarketInput, settings: GlobalSettings): number => {
+  const sinceOpen = market.sinceOpenMs;
+  const opening =
+    sinceOpen !== null && sinceOpen >= 0 && sinceOpen < settings.openWideningMs
+      ? settings.openWideningBps * (1 - sinceOpen / settings.openWideningMs)
+      : 0;
+  return (
+    market.settings.baseHalfSpreadBps +
+    Math.max(market.volatilityBps, 0) * settings.volatilityShare +
+    opening
+  );
+};
+
+const priceOf = (side: Side, market: MarketInput, spreadBps: number): bigint => {
+  const offset = maxBigInt(
+    (market.markPrice * toMilli(spreadBps) + BPS_MILLI_DENOMINATOR - 1n) / BPS_MILLI_DENOMINATOR,
+    1n,
+  );
+  return side === "buy"
+    ? roundDownToStep(market.markPrice - offset, market.tickSize)
+    : roundUpToStep(market.markPrice + offset, market.tickSize);
+};
+
+/** Equal levels, as many as the settings allow while each one is still at least the minimum order. */
+const ladderOf = (
+  draft: SideDraft,
+  total: bigint,
+  reduceOnly: boolean,
+  settings: GlobalSettings,
+): SidePlan => {
+  const { side, market } = draft;
+  const baseSpread = widenedSpreadBps(market, settings) + draft.extraSpreadBps;
+  for (let levels = market.settings.levels; levels >= 1; levels -= 1) {
+    const size = roundDownToStep(total / BigInt(levels), market.lotSize);
+    const prices = Array.from({ length: levels }, (_, level) =>
+      priceOf(side, market, baseSpread + level * settings.levelStepBps),
+    );
+    const farthest = prices[levels - 1] ?? 0n;
+    if (farthest <= 0n) continue;
+    if (size <= 0n || notionalOf(size, farthest) < settings.minOrderNotional) continue;
+    return { quotes: prices.map((price): PlannedQuote => ({ side, price, size, reduceOnly })) };
+  }
+  const priced = priceOf(side, market, baseSpread) > 0n;
+  return { reason: priced ? "under-minimum" : "no-valid-price" };
+};
+
+const planSide = (
+  draft: SideDraft,
+  scale: { numerator: bigint; denominator: bigint },
+  settings: GlobalSettings,
+  blocked: NoQuoteReason | null,
+): SidePlan => {
+  if (blocked === "stopped") return { reason: blocked };
+  if (blocked !== null) {
+    return draft.reducing > 0n
+      ? ladderOf(draft, draft.reducing, true, settings)
+      : { reason: blocked };
+  }
+  const adding = (draft.adding * scale.numerator) / scale.denominator;
+  const total = draft.reducing + adding;
+  if (total <= 0n) return { reason: draft.empty };
+  return ladderOf(draft, total, false, settings);
+};
+
+/**
+ * The quotes for every market from one budget. A side's size is what the maker could take if only
+ * that side filled: exposure-increasing units never pass the margin headroom left after the kept-free
+ * share, and units that cut an open position are never cut. Past the soft zone the adding units
+ * shrink by the same share in every market, and by one more share if their total passes the cap.
+ */
+export const planQuotes = (
+  account: MakerAccount,
+  markets: readonly MarketInput[],
+  settings: GlobalSettings = DEFAULT_GLOBAL_SETTINGS,
+): MarketPlan[] => {
+  const budget = budgetOf(account, markets, settings);
+  const ordered = [...markets].sort((a, b) => a.marketId - b.marketId);
+  const drafts = ordered.map((market) => ({
+    market,
+    blocked: blockReason(market, settings),
+    bid: draftSide("buy", market, budget, settings),
+    ask: draftSide("sell", market, budget, settings),
+  }));
+  const quotedTotal = drafts
+    .filter(({ blocked }) => blocked === null)
+    .reduce(
+      (sum, { market, bid, ask }) => sum + notionalOf(bid.adding + ask.adding, market.markPrice),
+      0n,
+    );
+  const scale =
+    quotedTotal > settings.maxTotalQuoted
+      ? { numerator: settings.maxTotalQuoted, denominator: quotedTotal }
+      : { numerator: 1n, denominator: 1n };
+  return drafts.map(({ market, blocked, bid, ask }) => ({
+    marketId: market.marketId,
+    bid: planSide(bid, scale, settings, blocked),
+    ask: planSide(ask, scale, settings, blocked),
+  }));
+};
