@@ -7,8 +7,6 @@ const FEED_NUMBERS: Record<string, number> = {
   BTC: 1,
   ETH: 2,
   HYPE: 110,
-  XRP: 14,
-  DOGE: 13,
   NVDA: 1314,
   TSLA: 1435,
   AAPL: 922,
@@ -27,8 +25,8 @@ describe("the market catalogue", () => {
   });
 
   it("looks a market up by id and by symbol, and finds nothing for an unknown one", () => {
-    expect(marketById(6)?.symbol).toBe("NVDA");
-    expect(marketBySymbol("XAG")?.id).toBe(12);
+    expect(marketById(4)?.symbol).toBe("NVDA");
+    expect(marketBySymbol("XAG")?.id).toBe(10);
     expect(marketById(99)).toBeUndefined();
     expect(marketBySymbol("MSFT")).toBeUndefined();
   });

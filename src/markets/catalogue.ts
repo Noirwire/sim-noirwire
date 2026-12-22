@@ -56,24 +56,6 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
   }),
   market({
     id: 4,
-    symbol: "XRP",
-    name: "XRP",
-    assetClass: "crypto",
-    feedAddress: "6ghNHfjf5YP1aKtpAfdHK1KrtKEm5Ww6SaDffDTxf5xX",
-    priceExponent: 8,
-    session: "always-open",
-  }),
-  market({
-    id: 5,
-    symbol: "DOGE",
-    name: "Dogecoin",
-    assetClass: "crypto",
-    feedAddress: "Gi5NTTpv9bzBQTgjKyqczJPtSbH1ojebLFgRrP3JKZYZ",
-    priceExponent: 8,
-    session: "always-open",
-  }),
-  market({
-    id: 6,
     symbol: "NVDA",
     name: "NVIDIA",
     assetClass: "stock",
@@ -82,7 +64,7 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
     session: "us-equity",
   }),
   market({
-    id: 7,
+    id: 5,
     symbol: "TSLA",
     name: "Tesla",
     assetClass: "stock",
@@ -91,7 +73,7 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
     session: "us-equity",
   }),
   market({
-    id: 8,
+    id: 6,
     symbol: "AAPL",
     name: "Apple",
     assetClass: "stock",
@@ -100,7 +82,7 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
     session: "us-equity",
   }),
   market({
-    id: 9,
+    id: 7,
     symbol: "GME",
     name: "GameStop",
     assetClass: "stock",
@@ -109,7 +91,7 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
     session: "us-equity",
   }),
   market({
-    id: 10,
+    id: 8,
     symbol: "SPYx",
     name: "S&P 500 token",
     assetClass: "index",
@@ -118,7 +100,7 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
     session: "always-open",
   }),
   market({
-    id: 11,
+    id: 9,
     symbol: "XAU",
     name: "Gold",
     assetClass: "metal",
@@ -127,7 +109,7 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
     session: "metals",
   }),
   market({
-    id: 12,
+    id: 10,
     symbol: "XAG",
     name: "Silver",
     assetClass: "metal",
