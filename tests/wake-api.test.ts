@@ -256,6 +256,26 @@ describe("/v1/health", () => {
     expect((await app?.inject({ url: "/v1/health" }))?.statusCode).toBe(200);
   });
 
+  it("answers the liveness route 200 without waking, whatever the prices, the connection and the start-up say", async () => {
+    const { setup, activity } = await serviceOn(true);
+    activity.touch();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    setup.readiness = { ...READY, connected: false, pricesFresh: false, botsFunded: false };
+    expect((await app?.inject({ url: "/v1/health" }))?.statusCode).toBe(503);
+
+    const live = await app?.inject({ url: "/v1/health/live" });
+
+    expect(live?.statusCode).toBe(200);
+    expect(JSON.parse(live?.body ?? "{}")).toEqual({ ok: true });
+  });
+
+  it("does not wake the service on the liveness route", async () => {
+    await serviceOn(false);
+    await app?.inject({ url: "/v1/health/live" });
+    const health = JSON.parse((await app?.inject({ url: "/v1/health" }))?.body ?? "{}");
+    expect(health).toMatchObject({ awake: false });
+  });
+
   it("reports trading readiness apart from liveness, and never lets it change the status code", async () => {
     const { setup, activity } = await serviceOn(true);
     activity.touch();

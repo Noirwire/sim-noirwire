@@ -20,6 +20,10 @@ import type { AppContext } from "../context.js";
  * awake service is not ready and 200 otherwise.
  */
 export const registerHealthRoute = (app: FastifyInstance, ctx: AppContext): void => {
+  // Whether the process answers, and nothing else: no price, rollup or start-up state is read, so a
+  // probe that restarts on it restarts only a process that cannot respond.
+  app.get("/v1/health/live", { config: { wakes: false } }, async () => ({ ok: true }));
+
   app.get("/v1/health", { config: { wakes: false } }, async (_request, reply) => {
     const base = {
       venue: ctx.config.VENUE,
