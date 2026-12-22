@@ -50,6 +50,11 @@ export interface HouseMakerOptions {
   clock: Clock;
   /** The risk rules. Without them the maker quotes around the venue's mark and never stops by itself. */
   safety?: MakerSafety;
+  /**
+   * Whether the market is shut at `nowMs`, for a maker without the risk rules: while it is the maker
+   * pulls its quotes and places none. With `safety` the same check is given to it instead.
+   */
+  marketClosed?: (nowMs: number) => boolean;
   /** What the maker keeps across a restart. Without it, it remembers nothing. */
   ledger?: MakerLedger;
   /** Called after each requote that sent every order. It must not throw or wait: a heartbeat to an outside monitor. */
@@ -351,13 +356,16 @@ const sizesBySide = (orders: { side: Side; size: bigint }[]): { buy: bigint; sel
 
 type Quoting = Extract<Plan, { action: "quote" }>;
 
-/** With no risk rules the maker quotes around the venue's mark, as it always has. */
-const aroundMark = (mark: bigint): Quoting => ({
-  action: "quote",
-  centre: mark,
-  extraSpreadBps: 0,
-  reduceOnly: false,
-});
+/** With no risk rules the maker quotes around the venue's mark, as it always has, while the market is open. */
+const aroundMark = (mark: bigint, closed: boolean): Plan =>
+  closed
+    ? { action: "pull", reason: "the market is closed", marketClosed: true }
+    : {
+        action: "quote",
+        centre: mark,
+        extraSpreadBps: 0,
+        reduceOnly: false,
+      };
 
 /**
  * Keeps a ladder of post-only orders on both sides of a price. It requotes
@@ -850,7 +858,9 @@ export class HouseMaker {
     // The risk rules and the operator's control run every tick, held or not.
     let plan: Plan;
     try {
-      plan = safety ? await this.assess(safety, venue, mark) : aroundMark(mark);
+      plan = safety
+        ? await this.assess(safety, venue, mark)
+        : aroundMark(mark, this.options.marketClosed?.(this.options.clock.nowMs()) ?? false);
     } catch (error) {
       // The mode could not be saved, so the ledger holds the hard stop in memory: take the quotes off now.
       if (error instanceof StatePersistenceError) {

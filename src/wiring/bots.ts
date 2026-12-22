@@ -212,7 +212,10 @@ const houseMaker = (
   config: Config,
   market: MarketConfig,
   sizes: BotSizes,
-  extras: Pick<HouseMakerOptions, "safety" | "ledger" | "afterRequote" | "onCurveState">,
+  extras: Pick<
+    HouseMakerOptions,
+    "safety" | "marketClosed" | "ledger" | "afterRequote" | "onCurveState"
+  >,
 ): HouseMaker =>
   new HouseMaker({
     market: market.id,
@@ -386,8 +389,10 @@ export const openBots = async (
       curves && market.kind === "perp"
         ? (state: CurveState): void => curves.report(market.id, state)
         : undefined;
+    const listed = marketByPerpetualId(market.id);
     const maker = houseMaker(config, market, sizes, {
       safety,
+      marketClosed: safety || !listed ? undefined : closedWhen(listed),
       ledger,
       afterRequote,
       onCurveState,
