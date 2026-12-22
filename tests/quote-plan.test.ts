@@ -3,7 +3,10 @@ import { SCALE } from "../src/engine/money.js";
 import {
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_MARKET_SETTINGS,
+  MAX_RESTING_ORDERS,
   planQuotes,
+  type MarketPlan,
+  type SidePlan,
 } from "../src/markets/quote-plan.js";
 import {
   MAKER,
@@ -20,9 +23,9 @@ const MARK = usdc(100);
 const units = (amount: number): bigint => usdc(amount);
 
 describe("a flat maker with one budget", () => {
-  it("shows the configured size on both sides of all eleven markets at once", () => {
-    const plans = planQuotes(MAKER, elevenMarkets());
-    expect(plans).toHaveLength(11);
+  it("shows the configured size on both sides of nine markets at once", () => {
+    const plans = planQuotes(MAKER, elevenMarkets().slice(0, 9));
+    expect(plans).toHaveLength(9);
     for (const plan of plans) {
       for (const side of [plan.bid, plan.ask]) {
         const shown = notionalAtMark(sizeOf(side), MARK);
@@ -99,8 +102,62 @@ describe("shrinking headroom", () => {
       0n,
     );
     expect(total).toBeLessThanOrEqual(usdc(6_600));
-    expect(total).toBeGreaterThan(usdc(6_500));
+    expect(total).toBeGreaterThan(usdc(5_500));
     expect(sizeOf(planOf(plans, 0).bid)).toBe(sizeOf(planOf(plans, 10).ask));
+  });
+});
+
+describe("the cap on resting orders", () => {
+  const countOf = (plans: readonly MarketPlan[]): number =>
+    plans.reduce((sum, plan) => sum + quotesOf(plan.bid).length + quotesOf(plan.ask).length, 0);
+
+  it("wants 66 orders for eleven markets and rests 56 of them", () => {
+    const plans = planQuotes(MAKER, elevenMarkets());
+    expect(MAX_RESTING_ORDERS).toBe(56);
+    expect(countOf(plans)).toBe(56);
+  });
+
+  it("drops the outermost bid level of markets 10 down to 1 and nothing from market 0", () => {
+    const plans = planQuotes(MAKER, elevenMarkets());
+    const levels = (side: SidePlan): number => quotesOf(side).length;
+    expect(levels(planOf(plans, 0).bid)).toBe(3);
+    expect(levels(planOf(plans, 0).ask)).toBe(3);
+    for (let id = 1; id <= 10; id += 1) {
+      expect(levels(planOf(plans, id).bid), `market ${id} bid`).toBe(2);
+      expect(levels(planOf(plans, id).ask), `market ${id} ask`).toBe(3);
+    }
+  });
+
+  it("keeps the inner levels exactly as they would be without the cap", () => {
+    const capped = planQuotes(MAKER, elevenMarkets());
+    const alone = planQuotes(MAKER, [marketInput(10)]);
+    expect(quotesOf(planOf(capped, 10).bid)).toEqual(quotesOf(planOf(alone, 10).bid).slice(0, 2));
+    expect(quotesOf(planOf(capped, 10).ask)).toEqual(quotesOf(planOf(alone, 10).ask));
+  });
+
+  it("takes from the longer ladders first and leaves a one-level ladder whole", () => {
+    const short = { ...DEFAULT_MARKET_SETTINGS, levels: 1 };
+    const markets = [
+      ...elevenMarkets().slice(0, 9),
+      marketInput(9, { settings: short }),
+      marketInput(10, { settings: short }),
+    ];
+    const plans = planQuotes(MAKER, markets);
+    expect(countOf(plans)).toBe(56);
+    expect(quotesOf(planOf(plans, 9).bid)).toHaveLength(1);
+    expect(quotesOf(planOf(plans, 10).ask)).toHaveLength(1);
+  });
+
+  it("reports an empty side as capped when the cap leaves it nothing", () => {
+    const one = { ...DEFAULT_MARKET_SETTINGS, levels: 1 };
+    const markets = Array.from({ length: 60 }, (_, id) => marketInput(id, { settings: one }));
+    const plans = planQuotes({ equity: usdc(100_000), maxLeverage: 5 }, markets);
+    expect(countOf(plans)).toBe(56);
+    expect(planOf(plans, 0).bid).toEqual({ reason: "order-cap" });
+    expect(quotesOf(planOf(plans, 0).ask)).toHaveLength(1);
+    expect(planOf(plans, 59).ask).toEqual({ reason: "order-cap" });
+    expect(planOf(plans, 56).ask).toEqual({ reason: "order-cap" });
+    expect(quotesOf(planOf(plans, 55).ask)).toHaveLength(1);
   });
 });
 
@@ -134,6 +191,20 @@ describe("inventory skew", () => {
     const [plan] = planQuotes(MAKER, [atLimit]);
     expect(plan!.bid).toEqual({ reason: "position-limit" });
     expect(sizeOf(plan!.ask)).toBeGreaterThan(0n);
+  });
+
+  it("quotes only the reducing side, no larger than the position, beyond the limit", () => {
+    const beyond = marketInput(0, { position: -units(12) });
+    const [plan] = planQuotes(MAKER, [beyond]);
+    expect(plan!.ask).toEqual({ reason: "position-limit" });
+    expect(sizeOf(plan!.bid)).toBeGreaterThan(0n);
+    expect(sizeOf(plan!.bid)).toBeLessThanOrEqual(units(6));
+  });
+
+  it("does not let a reducing side flip the position past zero at the limit", () => {
+    const small = { ...DEFAULT_MARKET_SETTINGS, sizePerSide: usdc(2_000) };
+    const [plan] = planQuotes(MAKER, [marketInput(0, { position: units(10), settings: small })]);
+    expect(sizeOf(plan!.ask)).toBeLessThanOrEqual(units(10));
   });
 });
 
@@ -170,14 +241,12 @@ describe("markets that cannot be quoted", () => {
     });
   });
 
-  it("gives a reopening market only a reduce-only quote on the reducing side", () => {
+  it("gives a reopening market only the reducing side, no larger than the position", () => {
     const [plan] = planQuotes(MAKER, [
       marketInput(0, { session: "reopening", position: units(5) }),
     ]);
     expect(plan!.bid).toEqual({ reason: "reopening" });
-    const asks = quotesOf(plan!.ask);
-    expect(asks.length).toBeGreaterThan(0);
-    expect(asks.every((quote) => quote.reduceOnly)).toBe(true);
+    expect(quotesOf(plan!.ask).length).toBeGreaterThan(0);
     expect(sizeOf(plan!.ask)).toBeLessThanOrEqual(units(5));
   });
 

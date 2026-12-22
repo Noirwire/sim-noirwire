@@ -8,6 +8,7 @@ import {
 } from "../engine/money.js";
 import {
   DEFAULT_GLOBAL_SETTINGS,
+  MAX_RESTING_ORDERS,
   type GlobalSettings,
   type MakerAccount,
   type MarketInput,
@@ -115,7 +116,11 @@ const draftSide = (
   const wanted = (unitsOf(market.settings.sizePerSide, market.markPrice) * (MILLI - cut)) / MILLI;
   const reducing = minBigInt(wanted, reducibleUnits(side, market.position));
   const addable = minBigInt(roomUnits(side, market), unitsOf(budget.headroom, market.markPrice));
-  const adding = minBigInt(((wanted - reducing) * keptMilli(budget)) / MILLI, addable);
+  const atLimit =
+    notionalOf(absBigInt(market.position), market.markPrice) >= market.settings.maxPosition;
+  const adding = atLimit
+    ? 0n
+    : minBigInt(((wanted - reducing) * keptMilli(budget)) / MILLI, addable);
   const noHeadroom = budget.headroom <= 0n;
   return {
     side,
@@ -151,12 +156,7 @@ const priceOf = (side: Side, market: MarketInput, spreadBps: number): bigint => 
 };
 
 /** Equal levels, as many as the settings allow while each one is still at least the minimum order. */
-const ladderOf = (
-  draft: SideDraft,
-  total: bigint,
-  reduceOnly: boolean,
-  settings: GlobalSettings,
-): SidePlan => {
+const ladderOf = (draft: SideDraft, total: bigint, settings: GlobalSettings): SidePlan => {
   const { side, market } = draft;
   const baseSpread = widenedSpreadBps(market, settings) + draft.extraSpreadBps;
   for (let levels = market.settings.levels; levels >= 1; levels -= 1) {
@@ -167,7 +167,7 @@ const ladderOf = (
     const farthest = prices[levels - 1] ?? 0n;
     if (farthest <= 0n) continue;
     if (size <= 0n || notionalOf(size, farthest) < settings.minOrderNotional) continue;
-    return { quotes: prices.map((price): PlannedQuote => ({ side, price, size, reduceOnly })) };
+    return { quotes: prices.map((price): PlannedQuote => ({ side, price, size })) };
   }
   const priced = priceOf(side, market, baseSpread) > 0n;
   return { reason: priced ? "under-minimum" : "no-valid-price" };
@@ -181,14 +181,57 @@ const planSide = (
 ): SidePlan => {
   if (blocked === "stopped") return { reason: blocked };
   if (blocked !== null) {
-    return draft.reducing > 0n
-      ? ladderOf(draft, draft.reducing, true, settings)
-      : { reason: blocked };
+    return draft.reducing > 0n ? ladderOf(draft, draft.reducing, settings) : { reason: blocked };
   }
   const adding = (draft.adding * scale.numerator) / scale.denominator;
   const total = draft.reducing + adding;
   if (total <= 0n) return { reason: draft.empty };
-  return ladderOf(draft, total, false, settings);
+  return ladderOf(draft, total, settings);
+};
+
+interface Ladders {
+  plan: MarketPlan;
+  bid: PlannedQuote[];
+  ask: PlannedQuote[];
+  dropped: number;
+}
+
+const quotesIn = (side: SidePlan): PlannedQuote[] => ("quotes" in side ? [...side.quotes] : []);
+
+const sideAfterCap = (original: SidePlan, kept: PlannedQuote[]): SidePlan =>
+  kept.length > 0 ? { quotes: kept } : "reason" in original ? original : { reason: "order-cap" };
+
+/**
+ * Takes orders off until no more than `cap` rest. The outermost level goes first; among the sides
+ * that reach it, the market that has lost the fewest orders so far, then the highest market id,
+ * then the bid before the ask.
+ */
+const capOrders = (plans: readonly MarketPlan[], cap: number): MarketPlan[] => {
+  const ladders = plans.map((plan): Ladders => ({
+    plan,
+    bid: quotesIn(plan.bid),
+    ask: quotesIn(plan.ask),
+    dropped: 0,
+  }));
+  let total = ladders.reduce((sum, { bid, ask }) => sum + bid.length + ask.length, 0);
+  while (total > cap) {
+    const outermost = Math.max(...ladders.map(({ bid, ask }) => Math.max(bid.length, ask.length)));
+    let pick: { entry: Ladders; side: PlannedQuote[] } | null = null;
+    for (const entry of ladders) {
+      const side = entry.bid.length === outermost ? entry.bid : entry.ask;
+      if (side.length !== outermost) continue;
+      if (pick === null || entry.dropped <= pick.entry.dropped) pick = { entry, side };
+    }
+    if (pick === null) break;
+    pick.side.pop();
+    pick.entry.dropped += 1;
+    total -= 1;
+  }
+  return ladders.map(({ plan, bid, ask }) => ({
+    marketId: plan.marketId,
+    bid: sideAfterCap(plan.bid, bid),
+    ask: sideAfterCap(plan.ask, ask),
+  }));
 };
 
 /**
@@ -196,6 +239,8 @@ const planSide = (
  * that side filled: exposure-increasing units never pass the margin headroom left after the kept-free
  * share, and units that cut an open position are never cut. Past the soft zone the adding units
  * shrink by the same share in every market, and by one more share if their total passes the cap.
+ * A market at its position limit quotes only the side that cuts the position. Never more than
+ * `MAX_RESTING_ORDERS` orders in all, the outermost levels dropped first.
  */
 export const planQuotes = (
   account: MakerAccount,
@@ -220,9 +265,10 @@ export const planQuotes = (
     quotedTotal > settings.maxTotalQuoted
       ? { numerator: settings.maxTotalQuoted, denominator: quotedTotal }
       : { numerator: 1n, denominator: 1n };
-  return drafts.map(({ market, blocked, bid, ask }) => ({
+  const plans = drafts.map(({ market, blocked, bid, ask }) => ({
     marketId: market.marketId,
     bid: planSide(bid, scale, settings, blocked),
     ask: planSide(ask, scale, settings, blocked),
   }));
+  return capOrders(plans, MAX_RESTING_ORDERS);
 };

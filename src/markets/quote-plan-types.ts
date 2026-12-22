@@ -87,13 +87,17 @@ export type NoQuoteReason =
   | "no-headroom"
   | "position-limit"
   | "under-minimum"
-  | "no-valid-price";
+  | "no-valid-price"
+  | "order-cap";
 
+/** The most shared-budget orders the maker may have resting at once, across all markets. */
+export const MAX_RESTING_ORDERS = 56;
+
+/** Every planned quote is an ordinary shared-budget order; its margin is checked when it fills, and a fill that cuts the position is always allowed. */
 export interface PlannedQuote {
   side: "buy" | "sell";
   price: bigint;
   size: bigint;
-  reduceOnly: boolean;
 }
 
 export type SidePlan = { quotes: PlannedQuote[] } | { reason: NoQuoteReason };

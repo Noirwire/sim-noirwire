@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { absBigInt } from "../src/engine/money.js";
 import {
+  DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_MARKET_SETTINGS,
   planQuotes,
   type MakerAccount,
@@ -10,6 +11,7 @@ import {
 } from "../src/markets/quote-plan.js";
 import {
   exposureOf,
+  marketInput,
   notionalAtMark,
   plainJson,
   planOf,
@@ -51,6 +53,9 @@ const randomCase = (seed: number): { account: MakerAccount; markets: MarketInput
 };
 
 const SEEDS = Array.from({ length: 300 }, (_, index) => index + 1);
+
+const ordersIn = (plans: readonly MarketPlan[]): number =>
+  plans.reduce((sum, plan) => sum + quotesOf(plan.bid).length + quotesOf(plan.ask).length, 0);
 
 const sides = (plan: MarketPlan): [string, SidePlan][] => [
   ["buy", plan.bid],
@@ -121,9 +126,70 @@ describe("the plan over many random books", () => {
         const growing = market.position >= 0n ? plan.bid : plan.ask;
         const growingSide = market.position === 0n ? [plan.bid, plan.ask] : [growing];
         for (const side of growingSide) expect(quotesOf(side)).toHaveLength(0);
-        for (const [, side] of sides(plan)) {
-          expect(quotesOf(side).every((quote) => quote.reduceOnly)).toBe(true);
+        const reducible = absBigInt(market.position);
+        const reducing = market.position > 0n ? plan.ask : plan.bid;
+        expect(sizeOf(reducing), `seed ${seed} market ${plan.marketId}`).toBeLessThanOrEqual(
+          reducible,
+        );
+      }
+    }
+  });
+
+  it("never plans more than 56 orders", () => {
+    for (const seed of SEEDS) {
+      const { account, markets } = randomCase(seed);
+      expect(ordersIn(planQuotes(account, markets)), `seed ${seed}`).toBeLessThanOrEqual(56);
+    }
+    const crowded = Array.from({ length: 40 }, (_, id) => marketInput(id));
+    const rich = { equity: usdc(1_000_000), maxLeverage: 5 };
+    expect(ordersIn(planQuotes(rich, crowded))).toBeLessThanOrEqual(56);
+  });
+
+  it("marks no order reduce-only", () => {
+    for (const seed of SEEDS) {
+      const { account, markets } = randomCase(seed);
+      for (const plan of planQuotes(account, markets)) {
+        for (const quote of [...quotesOf(plan.bid), ...quotesOf(plan.ask)]) {
+          expect(Object.keys(quote).sort()).toEqual(["price", "side", "size"]);
         }
+      }
+    }
+  });
+
+  it("quotes only the reducing side, no larger than the position, at or beyond the position limit", () => {
+    for (const seed of SEEDS) {
+      const { account, markets } = randomCase(seed);
+      for (const plan of planQuotes(account, markets)) {
+        const market = markets.find((entry) => entry.marketId === plan.marketId)!;
+        const held = notionalAtMark(absBigInt(market.position), market.markPrice);
+        if (market.position === 0n || held < market.settings.maxPosition) continue;
+        const [growing, reducing] =
+          market.position > 0n ? [plan.bid, plan.ask] : [plan.ask, plan.bid];
+        expect(quotesOf(growing), `seed ${seed} market ${plan.marketId}`).toHaveLength(0);
+        expect(sizeOf(reducing), `seed ${seed} market ${plan.marketId}`).toBeLessThanOrEqual(
+          absBigInt(market.position),
+        );
+      }
+    }
+  });
+
+  it("keeps the exposure-increasing notional inside the total cap", () => {
+    const capped = { ...DEFAULT_GLOBAL_SETTINGS, maxTotalQuoted: usdc(1_500) };
+    for (const seed of SEEDS) {
+      const { account, markets } = randomCase(seed);
+      for (const settings of [DEFAULT_GLOBAL_SETTINGS, capped]) {
+        let adding = 0n;
+        for (const plan of planQuotes(account, markets, settings)) {
+          const market = markets.find((entry) => entry.marketId === plan.marketId)!;
+          const buyReducible = market.position < 0n ? -market.position : 0n;
+          const sellReducible = market.position > 0n ? market.position : 0n;
+          const over = (size: bigint, reducible: bigint): bigint =>
+            size > reducible ? size - reducible : 0n;
+          const units =
+            over(sizeOf(plan.bid), buyReducible) + over(sizeOf(plan.ask), sellReducible);
+          adding += notionalAtMark(units, market.markPrice);
+        }
+        expect(adding, `seed ${seed}`).toBeLessThanOrEqual(settings.maxTotalQuoted + 22n);
       }
     }
   });
