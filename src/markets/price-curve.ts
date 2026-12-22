@@ -4,7 +4,12 @@ import { BPS_PER_WHOLE, minBigInt } from "../engine/money.js";
 /** Every price and size is in the repo's scaled units, as a bigint. Nothing here uses floating point. */
 
 /** Why a curve shows no levels. Closed: a client may switch on it. */
-export const CURVE_REASONS = ["stood-down", "paused", "no-reference-price"] as const;
+export const CURVE_REASONS = [
+  "stood-down",
+  "paused",
+  "no-reference-price",
+  "market-closed",
+] as const;
 export type CurveReason = (typeof CURVE_REASONS)[number];
 
 /** A curve the maker has not confirmed again within this long is stale and is not current. */

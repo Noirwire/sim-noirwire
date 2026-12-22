@@ -215,6 +215,13 @@ export const sessionState = (market: Market, nowMs: number): SessionState => {
   return nowMs < run.start + REOPENING_QUIET_MS ? "reopening" : "open";
 };
 
+/**
+ * Whether the market is shut at an instant, for quoting: anything but "open" counts, so the quiet
+ * minutes after an open are shut too. Undefined for a market that never closes.
+ */
+export const closedWhen = (market: Market): ((nowMs: number) => boolean) | undefined =>
+  market.session === "always-open" ? undefined : (nowMs) => sessionState(market, nowMs) !== "open";
+
 /** When the market next opens or closes after `nowMs`, or null for a market that never closes. */
 export const nextChange = (market: Market, nowMs: number): number | null => {
   const template = templateOf(market);

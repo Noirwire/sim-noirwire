@@ -874,7 +874,10 @@ export class HouseMaker {
     }
     if (plan.action !== "quote") {
       this.quoting(plan.action === "pull" ? plan.reason : "it is stopped");
-      this.showNoLevels(plan.action === "pull" ? "paused" : "stood-down", mark);
+      this.showNoLevels(
+        plan.action === "stop" ? "stood-down" : plan.marketClosed ? "market-closed" : "paused",
+        mark,
+      );
       this.lastQuoted = null;
       this.emptySince = null;
       if (this.standing) await this.withdrawOrAlert(venue);

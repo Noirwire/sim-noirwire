@@ -15,7 +15,7 @@ export type Plan =
   /** Quote nothing, and stay that way until an operator resumes it. */
   | { action: "stop" }
   /** Quote nothing for now: the cause passes by itself. */
-  | { action: "pull"; reason: string }
+  | { action: "pull"; reason: string; marketClosed?: true }
   | {
       action: "quote";
       /** Quote around this price. */
@@ -132,6 +132,11 @@ export interface MakerSafetyOptions {
   hedge?: HedgeGate;
   /** Whether the liquidation keeper is sweeping. Without it the maker does not look, as it never did. */
   keeper?: { problem(): string | undefined };
+  /**
+   * Whether the market is shut at `nowMs`, a reopening included. While it is the maker pulls its
+   * quotes and places none, whatever the reference says. Without it the market is always open.
+   */
+  marketClosed?: (nowMs: number) => boolean;
 }
 
 /**
@@ -184,6 +189,7 @@ export class MakerSafety {
     if (this.isStopped()) return this.stop();
     if (equity <= 0n) return this.pull("its seat holds no equity to quote with");
 
+    if (this.options.marketClosed?.(now)) return this.pull("the market is closed", false, true);
     if (!reference.ok) return this.pull(reference.reason);
     this.history.record(now, reference.price);
     this.leftOut = reference.leftOut ?? [];
@@ -391,7 +397,7 @@ export class MakerSafety {
    * Said at most once a minute since the last pull line, whether the pull is new or goes on and
    * whatever its reason is by then, so a feed that flips between good and bad cannot flood the log.
    */
-  private pull(reason: string, watching = false): Plan {
+  private pull(reason: string, watching = false, marketClosed = false): Plan {
     const now = this.options.clock.nowMs();
     // The watch after a cold start is said when it begins and does not use up the minute of the pull lines.
     const due = watching ? !this.pulled : now - this.pullSaidAtMs >= SAY_AGAIN_MS;
@@ -404,6 +410,6 @@ export class MakerSafety {
       this.restingOwed = true;
     }
     this.pulled = true;
-    return { action: "pull", reason };
+    return marketClosed ? { action: "pull", reason, marketClosed } : { action: "pull", reason };
   }
 }
