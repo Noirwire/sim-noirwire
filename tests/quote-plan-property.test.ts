@@ -61,7 +61,7 @@ describe("the plan over many random books", () => {
   it("never lets one fill of any planned side break the leverage limit", () => {
     for (const seed of SEEDS) {
       const { account, markets } = randomCase(seed);
-      const capacity = (account.equity * 5n * 1_000n) / 1_000n;
+      const capacity = account.equity * 5n;
       const used = exposureOf(markets);
       for (const plan of planQuotes(account, markets)) {
         const market = markets.find((entry) => entry.marketId === plan.marketId)!;

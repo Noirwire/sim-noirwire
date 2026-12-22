@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { type Market, marketBySymbol } from "../src/markets/catalogue.js";
 import { REOPENING_QUIET_MS, nextChange, sessionState } from "../src/markets/sessions.js";
 
-const MINUTE_MS = 60_000;
 const at = (utc: string): number => Date.parse(`${utc}Z`);
 
 const market = (symbol: string): Market => {
@@ -66,11 +65,6 @@ describe("the sessions of a US stock", () => {
     const opened = at("2026-12-21T01:00:00");
     expect(sessionState(NVDA, opened + REOPENING_QUIET_MS - 1)).toBe("reopening");
     expect(sessionState(NVDA, opened + REOPENING_QUIET_MS)).toBe("open");
-  });
-
-  it("takes the quiet period as an argument", () => {
-    const opened = at("2026-12-21T01:00:00");
-    expect(sessionState(NVDA, opened + 20 * MINUTE_MS, 30 * MINUTE_MS)).toBe("reopening");
   });
 
   it("finds the next change across a weekend", () => {

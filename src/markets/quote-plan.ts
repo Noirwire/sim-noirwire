@@ -32,9 +32,6 @@ const unitsOf = (notional: bigint, price: bigint): bigint =>
   price > 0n ? (notional * SCALE) / price : 0n;
 
 interface Budget {
-  capacity: bigint;
-  used: bigint;
-  quotable: bigint;
   headroom: bigint;
   softZone: bigint;
 }
@@ -52,9 +49,6 @@ const budgetOf = (
   );
   const quotable = (capacity * (MILLI - toMilli(settings.keptFreeFraction))) / MILLI;
   return {
-    capacity,
-    used,
-    quotable,
     headroom: maxBigInt(quotable - used, 0n),
     softZone: (quotable * toMilli(settings.softZoneFraction)) / MILLI,
   };

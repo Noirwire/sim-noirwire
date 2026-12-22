@@ -13,7 +13,7 @@ export const REOPENING_QUIET_MS = 5 * 60_000;
  * the US exchange calendar worked out for each date: a holiday missing here reads as open, so check it
  * against the oracle's schedule before relying on it.
  */
-export const FULL_CLOSURES: readonly string[] = [
+const FULL_CLOSURES: readonly string[] = [
   "2026-01-01",
   "2026-01-19",
   "2026-02-16",
@@ -36,7 +36,7 @@ export const FULL_CLOSURES: readonly string[] = [
   "2027-12-24",
 ];
 
-export const EARLY_CLOSES: readonly string[] = ["2026-11-27", "2026-12-24", "2027-11-26"];
+const EARLY_CLOSES: readonly string[] = ["2026-11-27", "2026-12-24", "2027-11-26"];
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -204,18 +204,15 @@ const openRunsAround = (template: Template, nowMs: number): Run[] => {
 const templateOf = (market: Market): Template | null =>
   market.session === "always-open" ? null : TEMPLATES[market.session];
 
-export const sessionState = (
-  market: Market,
-  nowMs: number,
-  quietMs: number = REOPENING_QUIET_MS,
-): SessionState => {
+const runContaining = (runs: readonly Run[], nowMs: number): Run | undefined =>
+  runs.find(({ start, end }) => nowMs >= start && nowMs < end);
+
+export const sessionState = (market: Market, nowMs: number): SessionState => {
   const template = templateOf(market);
   if (!template) return "open";
-  const run = openRunsAround(template, nowMs).find(
-    ({ start, end }) => nowMs >= start && nowMs < end,
-  );
+  const run = runContaining(openRunsAround(template, nowMs), nowMs);
   if (!run) return "closed";
-  return nowMs < run.start + quietMs ? "reopening" : "open";
+  return nowMs < run.start + REOPENING_QUIET_MS ? "reopening" : "open";
 };
 
 /** When the market next opens or closes after `nowMs`, or null for a market that never closes. */
@@ -223,7 +220,7 @@ export const nextChange = (market: Market, nowMs: number): number | null => {
   const template = templateOf(market);
   if (!template) return null;
   const runs = openRunsAround(template, nowMs);
-  const current = runs.find(({ start, end }) => nowMs >= start && nowMs < end);
+  const current = runContaining(runs, nowMs);
   if (current) return current.end;
   return runs.find(({ start }) => start > nowMs)?.start ?? null;
 };
