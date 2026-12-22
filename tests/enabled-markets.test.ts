@@ -25,13 +25,28 @@ describe("the markets enabled by configuration", () => {
     expect(() => enabledMarkets({ ENABLED_MARKETS: "SOL,," })).toThrow("not a listed market");
   });
 
-  it("stops on a listed symbol that has no trading parameters yet", () => {
-    for (const { symbol } of MARKET_CATALOGUE.filter((entry) => entry.symbol !== "SOL")) {
-      if (MARKETS.some((market) => market.base === symbol)) continue;
-      expect(() => enabledMarkets({ ENABLED_MARKETS: symbol })).toThrow(
-        `${symbol}, which has no trading parameters yet`,
-      );
+  it("builds a valid perpetual for every listed symbol", () => {
+    for (const { symbol, trading } of MARKET_CATALOGUE) {
+      const configs = enabledMarkets({ ENABLED_MARKETS: symbol });
+      const perp = configs.find((market) => market.kind === "perp");
+      expect(perp?.id).toBe(trading.marketId);
+      expect(perp?.base).toBe(trading.base);
+      expect(perp?.tickSize).toBeGreaterThan(0n);
+      expect(perp?.lotSize).toBeGreaterThan(0n);
     }
+  });
+
+  it("keeps the entries of a symbol the built-in table already carries", () => {
+    expect(enabledMarkets({ ENABLED_MARKETS: "NVDA" })).toEqual(
+      MARKETS.filter((market) => market.id === "NNVDA-PERP"),
+    );
+  });
+
+  it("builds the markets of every symbol at once", () => {
+    const all = MARKET_CATALOGUE.map((entry) => entry.symbol).join(",");
+    const ids = enabledMarkets({ ENABLED_MARKETS: all }).map((market) => market.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain("NXAG-PERP");
   });
 });
 
