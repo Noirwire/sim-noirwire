@@ -1,7 +1,11 @@
 import { z } from "zod";
-import { MARKET_IDS } from "../engine/markets.js";
+import type { Config } from "../config/config.js";
+import type { MarketId } from "../engine/types.js";
+import { enabledMarkets } from "../markets/enabled-markets.js";
 
-export const marketId = z.enum(MARKET_IDS);
+/** The id of one of the markets this process runs. */
+export const marketId = (config: Pick<Config, "ENABLED_MARKETS">) =>
+  z.enum(enabledMarkets(config).map((market) => market.id) as [MarketId, ...MarketId[]]);
 
 export const base58Address = z
   .string()

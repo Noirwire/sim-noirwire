@@ -8,8 +8,6 @@ const POLICY_VIOLATION = 1008;
 /** A socket that has not answered a ping by the next one is dropped, so a vanished browser stops keeping the service awake. */
 const HEARTBEAT_MS = 30_000;
 
-const querySchema = z.object({ market: marketId });
-
 /**
  * `WS /v1/stream?market=<id>`: price, fill, candle and stats messages for one
  * market. The service stays awake while any of these sockets is open.
@@ -19,6 +17,7 @@ export const registerStreamRoute = (
   ctx: AppContext,
   socketLimit?: SocketLimiter,
 ): void => {
+  const querySchema = z.object({ market: marketId(ctx.config) });
   app.get("/v1/stream", { websocket: true }, (socket, request) => {
     const parsed = querySchema.safeParse(request.query);
     if (!parsed.success) {

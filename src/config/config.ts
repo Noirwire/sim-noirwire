@@ -69,6 +69,8 @@ const envSchema = z.object({
   HOST: z.string().default("0.0.0.0"),
   VENUE: z.enum(["memory", "rollup"]).default("memory"),
   DEV_TRADING: boolFlag("0"),
+  /** The catalogue symbols of the markets to run, comma separated. Unset runs the built-in table as it is (`markets/enabled-markets.ts`). */
+  ENABLED_MARKETS: z.string().min(1).optional(),
   /** A label, except "mainnet": that runs only the maker, the gate and the market data (`mainnet.ts`). */
   NETWORK: z.string().default("devnet"),
   ALLOWED_ORIGINS: commaSeparated("http://localhost:3000"),

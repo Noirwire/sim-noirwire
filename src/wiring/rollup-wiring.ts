@@ -4,7 +4,8 @@ import { type Config, isMainnet, questSettings, requiresKeyCheckpoint } from "..
 import { runsMaker, servesAccountDesk, servesMarketData } from "../config/role.js";
 import type { SnapshotData } from "../data/snapshot.js";
 import { systemClock } from "../engine/clock.js";
-import { MARKETS, type MarketConfig } from "../engine/markets.js";
+import type { MarketConfig } from "../engine/markets.js";
+import { enabledMarkets } from "../markets/enabled-markets.js";
 import { divScale, roundUpToStep } from "../engine/money.js";
 import type { Venue } from "../engine/types.js";
 import { placingOrdersThrough } from "../engine/venue-orders.js";
@@ -194,7 +195,7 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
   const deskHere = servesAccountDesk(role);
   const deployment = loadDeployment(config);
   if (mainnet) requireMainnetDeployment(deployment);
-  const markets = deployedMarkets(deployment, MARKETS);
+  const markets = deployedMarkets(deployment, enabledMarkets(config));
   if (
     makerHere &&
     !deployment.faucet &&

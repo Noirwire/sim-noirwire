@@ -1,6 +1,6 @@
 import { loadConfig } from "./config/config.js";
 import { SnapshotStore } from "./data/snapshot.js";
-import { MARKETS } from "./engine/markets.js";
+import { enabledMarkets } from "./markets/enabled-markets.js";
 import { requireNetwork } from "./rollup/connections.js";
 import { Program } from "./rollup/program.js";
 import { type ResetCandidate, describeReset, resetOrderKeys } from "./rollup/reset-order-keys.js";
@@ -19,7 +19,7 @@ const confirmedOwners = (args: string[]): Set<string> => {
 const main = async (): Promise<void> => {
   const config = loadConfig(process.env, "maker");
   const deployment = loadDeployment(config);
-  const markets = deployedMarkets(deployment, MARKETS);
+  const markets = deployedMarkets(deployment, enabledMarkets(config));
   const settings = loadRollupSettings(config, deployment, markets.length, "maker");
   const candidates: ResetCandidate[] = markets.map((market, at) => ({
     market: market.id,

@@ -8,17 +8,19 @@ import { money, moneyOrNull, tagString } from "../serialize.js";
 
 const decimalAmount = z.string().regex(DECIMAL_TEXT, "must be a plain decimal number");
 
-const orderBodySchema = z.object({
-  address: z.string().min(1),
-  market: marketId,
-  side: z.enum(["buy", "sell"]),
-  type: z.enum(["limit", "postOnly", "ioc", "market"]),
-  price: decimalAmount.optional(),
-  size: decimalAmount,
-  reduceOnly: z.boolean().optional(),
-});
+const orderBodySchema = (market: ReturnType<typeof marketId>) =>
+  z.object({
+    address: z.string().min(1),
+    market,
+    side: z.enum(["buy", "sell"]),
+    type: z.enum(["limit", "postOnly", "ioc", "market"]),
+    price: decimalAmount.optional(),
+    size: decimalAmount,
+    reduceOnly: z.boolean().optional(),
+  });
 
-const cancelAllBodySchema = z.object({ address: z.string().min(1), market: marketId });
+const cancelAllBodySchema = (market: ReturnType<typeof marketId>) =>
+  z.object({ address: z.string().min(1), market });
 
 const traderQuerySchema = z.object({ address: z.string().min(1) });
 
@@ -31,8 +33,9 @@ const mapValues = <In, Out>(record: Record<string, In>, map: (value: In) => Out)
  * for, so `server.ts` registers these only with VENUE=memory and DEV_TRADING=1.
  */
 export const registerDevTradingRoutes = (app: FastifyInstance, ctx: AppContext): void => {
+  const marketSchema = marketId(ctx.config);
   app.post("/v1/dev/orders", async (request, reply) => {
-    const parsed = orderBodySchema.safeParse(request.body);
+    const parsed = orderBodySchema(marketSchema).safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: "invalid order", issues: parsed.error.issues });
     }
@@ -59,7 +62,7 @@ export const registerDevTradingRoutes = (app: FastifyInstance, ctx: AppContext):
   });
 
   app.post("/v1/dev/cancel-all", async (request, reply) => {
-    const parsed = cancelAllBodySchema.safeParse(request.body);
+    const parsed = cancelAllBodySchema(marketSchema).safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: "invalid request", issues: parsed.error.issues });
     }

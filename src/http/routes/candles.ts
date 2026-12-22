@@ -8,13 +8,12 @@ import { serializeCandle } from "../serialize.js";
 const MAX_CANDLES = 1_000;
 const DEFAULT_CANDLES = 200;
 
-const querySchema = z.object({
-  market: marketId,
-  interval: z.enum(["1m", "5m", "15m", "1h"]),
-  limit: z.coerce.number().int().positive().max(MAX_CANDLES).default(DEFAULT_CANDLES),
-});
-
 export const registerCandlesRoute = (app: FastifyInstance, ctx: AppContext): void => {
+  const querySchema = z.object({
+    market: marketId(ctx.config),
+    interval: z.enum(["1m", "5m", "15m", "1h"]),
+    limit: z.coerce.number().int().positive().max(MAX_CANDLES).default(DEFAULT_CANDLES),
+  });
   app.get("/v1/candles", async (request, reply) => {
     const parsed = querySchema.safeParse(request.query);
     if (!parsed.success) {
