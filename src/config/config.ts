@@ -117,6 +117,12 @@ const envSchema = z.object({
   /** The maker follows the risk rules (`bots/maker-safety.ts`). Always on, and not switchable off, on mainnet. */
   HOUSE_MAKER_RISK_RULES: boolFlag("0"),
   /**
+   * The perpetual makers share one seat and one margin budget: a single plan each cycle gives every market its
+   * levels within the order limit and the seat's margin (`bots/shared-quoting.ts`). Off, each maker sizes its own
+   * ladder from its own seat. In-memory venue only.
+   */
+  HOUSE_MAKER_SHARED_BUDGET: boolFlag("0"),
+  /**
    * The house maker publishes the curve of its own resting orders: a `curve` message on the market's stream and
    * `GET /v1/curve`. Off, neither exists. Perpetual markets only.
    */

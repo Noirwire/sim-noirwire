@@ -15,6 +15,7 @@ export const memoryWiring = (config: Config, data: PublicData): VenueWiring => {
     markets,
     insuranceSeedBalance: config.INSURANCE_SEED_NUSD,
     maxFundingRateBpsPerUpdate: config.MAX_FUNDING_RATE_BPS_PER_UPDATE,
+    ...(config.HOUSE_MAKER_SHARED_BUDGET ? { seatMarketSlots: markets.length } : {}),
   });
   venue.onFill((fill) => recordAndBroadcastFill(fill, data));
   return {

@@ -25,6 +25,7 @@ import { VenueNotReady } from "../engine/venue-not-ready.js";
 import { firstLine } from "../logging/first-line.js";
 import type { CurveState } from "../markets/curve-book.js";
 import type { CurveReason, RestingOrder } from "../markets/price-curve.js";
+import type { PlannedQuote } from "../markets/quote-plan-types.js";
 import { withinDeadline } from "../scheduling/deadline.js";
 import { makerTraderKey } from "./bot-traders.js";
 import { MAKER_LIMITS } from "./maker-limits.js";
@@ -66,6 +67,58 @@ export interface HouseMakerOptions {
    * when it quotes nothing. Perpetuals only. It must not throw or wait. Without it nothing extra is read.
    */
   onCurveState?: (state: CurveState) => void;
+  /**
+   * Shared-budget quoting: the maker trades from the one seat all the makers share and takes its ladder
+   * from the plan for the cycle instead of cutting its own. Perpetuals only.
+   */
+  shared?: SharedQuotes;
+}
+
+/** The levels of one market's plan, nearest first, each already on the market's tick and lot grid. */
+export interface PlannedLadder {
+  bid: readonly PlannedQuote[];
+  ask: readonly PlannedQuote[];
+}
+
+/** What the makers of a shared budget are given by the coordinator that plans for all of them. */
+export interface SharedQuotes {
+  /** The seat every maker of the budget trades from. */
+  readonly trader: TraderKey;
+  /** Funds the seat once, however many makers ask. */
+  openSeat(venue: Venue): Promise<void>;
+  /** Funds the seat again after the venue said it has none. */
+  reseat(venue: Venue): Promise<void>;
+  /** The levels this cycle's plan gives the market, or null while it gives none. */
+  ladder(market: MarketId): PlannedLadder | null;
+  /** A maker has taken its old orders off the book; resolves once every maker of the cycle has done so or is done. */
+  cancelled(market: MarketId): Promise<void>;
+}
+
+/** What the coordinator reads from the venue once a cycle and hands every maker. */
+export interface CycleView {
+  seat: TraderState;
+  markets: MarketInfo[];
+}
+
+/** Where a maker quotes this cycle, or null when it quotes nothing. */
+export interface CycleQuote {
+  centre: bigint;
+  /** What the risk rules add to the half-spread. */
+  extraSpreadBps: number;
+  /** The least half-spread the maker's own settings allow before that. */
+  baseSpreadBps: number;
+  levels: number;
+  levelUnits: bigint;
+  positionLimitNotional: bigint;
+  tickSize: bigint;
+  lotSize: bigint;
+  positionCap?: bigint;
+}
+
+export interface CycleVerdict {
+  /** The seat's signed position in this market. */
+  position: bigint;
+  quote: CycleQuote | null;
 }
 
 /** A cancel the venue has not answered in this long is unconfirmed: the quotes may still stand. */
@@ -356,6 +409,41 @@ const sizesBySide = (orders: { side: Side; size: bigint }[]): { buy: bigint; sel
 
 type Quoting = Extract<Plan, { action: "quote" }>;
 
+/** What a tick learns before it acts: the market, its mark and what the risk rules say. */
+interface Assessment {
+  epoch: number;
+  market: MarketInfo;
+  mark: bigint;
+  plan: Plan;
+}
+
+interface SidesShape {
+  count: number;
+  size: bigint;
+}
+
+/** The levels and total size of each side of a ladder. */
+interface PlanShape {
+  buy: SidesShape;
+  sell: SidesShape;
+}
+
+const shapeOf = (orders: readonly { side: Side; size: bigint }[]): PlanShape => {
+  const sideOf = (side: Side): SidesShape => {
+    const own = orders.filter((order) => order.side === side);
+    return { count: own.length, size: own.reduce((sum, order) => sum + order.size, 0n) };
+  };
+  return { buy: sideOf("buy"), sell: sideOf("sell") };
+};
+
+/** Whether `next` is the ladder `last` was, give or take a size change under `thresholdBps`. */
+const sameShape = (last: SidesShape, next: SidesShape, thresholdBps: number): boolean => {
+  if (last.count !== next.count) return false;
+  const moved =
+    (last.size > next.size ? last.size - next.size : next.size - last.size) * BPS_PER_WHOLE;
+  return moved < BigInt(Math.round(thresholdBps)) * last.size || last.size === next.size;
+};
+
 /** With no risk rules the maker quotes around the venue's mark, as it always has, while the market is open. */
 const aroundMark = (mark: bigint, closed: boolean): Plan =>
   closed
@@ -416,9 +504,13 @@ export class HouseMaker {
   private consumed = false;
   /** Since when a side the ladder placed orders on has had none resting, per side. Null outside normal quoting. */
   private emptySince: { buy: number | null; sell: number | null } | null = null;
+  /** The levels and sizes of each side of the ladder last placed, for the shared plan to be compared with. */
+  private planShape: PlanShape | null = null;
+  /** What `beginCycle` found, for the tick of the same cycle to use instead of reading the venue again. */
+  private cycleAssessment: { assessment: Assessment | null } | { error: unknown } | null = null;
 
   constructor(private readonly options: HouseMakerOptions) {
-    this.trader = makerTraderKey(options.market);
+    this.trader = options.shared?.trader ?? makerTraderKey(options.market);
     this.expiresInSeconds =
       Math.ceil(options.requoteIntervalMs / 1_000) + MAKER_LIMITS.expiryMarginSeconds;
     this.silence = { sinceMs: options.clock.nowMs(), because: "it has not quoted yet" };
@@ -517,7 +609,12 @@ export class HouseMaker {
    * Puts the maker's float on its account. A view holds no seat until a deposit takes one, so this
    * is also what seats the maker, at start and again if the venue says it has none.
    */
-  private async depositFloat(venue: Venue): Promise<void> {
+  private async depositFloat(venue: Venue, again = false): Promise<void> {
+    const { shared } = this.options;
+    if (shared) {
+      await (again ? shared.reseat(venue) : shared.openSeat(venue));
+      return;
+    }
     const { kind, baseToken, quoteToken, startingQuoteBalance, startingBaseBalance } = this.options;
     await venue.deposit(this.trader, quoteToken, startingQuoteBalance);
     if (kind === "spot") await venue.deposit(this.trader, baseToken, startingBaseBalance);
@@ -579,6 +676,7 @@ export class HouseMaker {
   private mayOverlap(venue: Venue, plan: Quoting, market: MarketInfo): boolean {
     return (
       venue.cancelOrder !== undefined &&
+      this.options.shared === undefined &&
       this.options.kind === "perp" &&
       market.maxLeverage > 0 &&
       !plan.reduceOnly &&
@@ -841,17 +939,22 @@ export class HouseMaker {
     }
   }
 
-  private async tickOnce(venue: Venue): Promise<void> {
+  /**
+   * What this tick works from: the venue's market and the risk rules' plan, read now, or, in a shared
+   * cycle, what `beginCycle` already read. Null where the market has no mark price.
+   */
+  private async assessment(venue: Venue, view?: CycleView): Promise<Assessment | null> {
     if (this.options.ledger?.state.mode === "stopped" && this.standing) {
       this.lastQuoted = null;
       await this.withdrawOrAlert(venue);
     }
     const epoch = this.epoch;
-    const market = (await venue.markets()).find((entry) => entry.id === this.options.market);
+    const markets = view?.markets ?? (await venue.markets());
+    const market = markets.find((entry) => entry.id === this.options.market);
     if (!market || market.markPrice === null) {
       this.quoting("the market has no mark price");
       this.showNoLevels("no-reference-price");
-      return;
+      return null;
     }
     const mark = market.markPrice;
     const { safety } = this.options;
@@ -859,7 +962,7 @@ export class HouseMaker {
     let plan: Plan;
     try {
       plan = safety
-        ? await this.assess(safety, venue, mark)
+        ? await this.assess(safety, venue, mark, view?.seat)
         : aroundMark(mark, this.options.marketClosed?.(this.options.clock.nowMs()) ?? false);
     } catch (error) {
       // The mode could not be saved, so the ledger holds the hard stop in memory: take the quotes off now.
@@ -869,6 +972,17 @@ export class HouseMaker {
       }
       throw error;
     }
+    return { epoch, market, mark, plan };
+  }
+
+  private async tickOnce(venue: Venue): Promise<void> {
+    const begun = this.cycleAssessment;
+    this.cycleAssessment = null;
+    if (begun !== null && "error" in begun) throw begun.error;
+    const assessed = begun === null ? await this.assessment(venue) : begun.assessment;
+    if (assessed === null) return;
+    const { epoch, market, mark, plan } = assessed;
+    const { safety } = this.options;
     let held = false;
     let heldProblem: unknown;
     // A hold the ledger keeps is the maker's hold, however it came to be saved: nothing ordinary goes out under it.
@@ -915,7 +1029,13 @@ export class HouseMaker {
     }
     const next: Quoting = venueReducesOnly ? { ...plan, reduceOnly: true } : plan;
     const now = this.options.clock.nowMs();
-    if (!this.dueForRequote(next, now)) {
+    const { shared } = this.options;
+    // Under a shared plan a ladder is replaced when the plan hands this market one, and only then.
+    const due =
+      shared !== undefined && !next.reduceOnly && next.flatten !== true
+        ? shared.ladder(this.options.market) !== null
+        : this.dueForRequote(next, now);
+    if (!due) {
       // A consumed ladder is requoted on the next tick, so the risk rules first see the seat after the fill.
       if (await this.sidesConsumed(venue, next, now, epoch)) this.consumed = true;
       // The ladder from the last requote still stands, so a read that failed since is not silence.
@@ -933,6 +1053,7 @@ export class HouseMaker {
     let position: bigint;
     if (overlap === null) {
       await this.cancelStanding(venue);
+      await this.options.shared?.cancelled(this.options.market);
       position = this.inventory(await venue.traderState(this.trader));
       orders = this.ordersFor(next, market, position);
       // The cancel above ran, so nothing stands: the next tick's plan takes the reduce-only path.
@@ -1011,7 +1132,7 @@ export class HouseMaker {
           if (placed.status !== "rejected") continue;
           if (!placed.didNotRun && !seatedAgain && isNotSeated(placed.reason)) {
             seatedAgain = true;
-            await this.depositFloat(venue);
+            await this.depositFloat(venue, true);
             attempt = current;
             continue;
           }
@@ -1116,6 +1237,7 @@ export class HouseMaker {
     this.lastSideReadAtMs = now;
     this.consumed = false;
     this.placed = normal ? { ...planned, position } : null;
+    this.planShape = normal ? shapeOf(orders) : null;
     this.quoting(
       resting.length > 0 || (!next.reduceOnly && kept.length > 0)
         ? null
@@ -1336,9 +1458,115 @@ export class HouseMaker {
   }
 
   /** The seat's equity and position are what the risk rules judge the maker by. */
-  private async assess(safety: MakerSafety, venue: Venue, mark: bigint): Promise<Plan> {
-    const seat = await venue.traderState(this.trader);
-    return safety.assess(mark, seat.equity, this.inventory(seat), seat.openOrders);
+  private async assess(
+    safety: MakerSafety,
+    venue: Venue,
+    mark: bigint,
+    read?: TraderState,
+  ): Promise<Plan> {
+    const seat = read ?? (await venue.traderState(this.trader));
+    const resting = this.options.shared
+      ? seat.openOrders.filter((open) => open.market === this.options.market)
+      : seat.openOrders;
+    return safety.assess(mark, seat.equity, this.inventory(seat), resting);
+  }
+
+  /** The market this maker quotes. */
+  get market(): MarketId {
+    return this.options.market;
+  }
+
+  /** Whether quotes of this maker may be standing on the venue: false once a cancel of all of them was confirmed. */
+  get mayStand(): boolean {
+    return this.standing;
+  }
+
+  /**
+   * The first half of a shared cycle: reads the market and the risk rules' plan from what the
+   * coordinator has already read, so that the plan for all makers can be made before any of them acts.
+   * What it finds is kept for this maker's `tick`, which then neither reads it again nor trusts a
+   * ladder of its own. A maker that quotes nothing this cycle (pulled, stopped, held, reducing only,
+   * the venue refusing quotes, a cancel still out) has no quote in the answer; its tick takes its
+   * old orders off the book, or keeps them, as it would alone.
+   */
+  async beginCycle(venue: Venue, view: CycleView): Promise<CycleVerdict> {
+    const position = this.inventory(view.seat);
+    try {
+      const assessed = await this.assessment(venue, view);
+      this.cycleAssessment = { assessment: assessed };
+      return { position, quote: assessed === null ? null : this.quoteOf(assessed) };
+    } catch (error) {
+      this.cycleAssessment = { error };
+      return { position, quote: null };
+    }
+  }
+
+  private quoteOf({ market, plan }: Assessment): CycleQuote | null {
+    const { safety, shared, ledger } = this.options;
+    this.hold ??= ledger?.state.hold ?? null;
+    const quiet =
+      plan.action !== "quote" ||
+      plan.reduceOnly ||
+      plan.flatten === true ||
+      this.hold !== null ||
+      market.quotesRefusedBecause !== undefined ||
+      this.cancelsInFlight > 0 ||
+      (safety !== undefined && !safety.mayGrow());
+    if (shared === undefined || quiet) return null;
+    return {
+      centre: plan.centre,
+      extraSpreadBps: plan.extraSpreadBps,
+      baseSpreadBps: Math.max(this.options.spreadBps, safety ? MAKER_LIMITS.minHalfSpreadBps : 0),
+      levels: this.options.levels,
+      levelUnits: roundDownToStep(this.options.baseSizePerLevel, this.options.lotSize),
+      positionLimitNotional: this.options.positionLimitNotional,
+      tickSize: market.tickSize,
+      lotSize: this.options.lotSize,
+      positionCap: market.positionCap,
+    };
+  }
+
+  /**
+   * Whether this cycle's `tick` will take its quotes off and place the plan's, given the plan it
+   * would get: it is due as it always is (the price moved, the interval passed, the ladder was
+   * consumed), or the seat's position moved since the ladder was cut, or the plan's levels or sizes
+   * are not the ones standing. A maker that answers no leaves what stands where it is.
+   */
+  needsRequote(ladder: PlannedLadder, position: bigint): boolean {
+    const assessed = this.cycleAssessment;
+    if (assessed === null || "error" in assessed || assessed.assessment === null) return true;
+    const { plan } = assessed.assessment;
+    if (plan.action !== "quote") return true;
+    if (this.dueForRequote(plan, this.options.clock.nowMs())) return true;
+    const { placed, planShape } = this;
+    if (placed === null || planShape === null || placed.position !== position) return true;
+    const next = shapeOf(this.plannedOrders(ladder));
+    const { requoteThresholdBps } = this.options;
+    return (
+      !sameShape(planShape.buy, next.buy, requoteThresholdBps) ||
+      !sameShape(planShape.sell, next.sell, requoteThresholdBps)
+    );
+  }
+
+  /** The planned levels as orders, nearest level first, bid before ask. */
+  private plannedOrders(ladder: PlannedLadder | null): NewOrder[] {
+    if (ladder === null) return [];
+    const { market } = this.options;
+    const orders: NewOrder[] = [];
+    const levels = Math.max(ladder.bid.length, ladder.ask.length);
+    for (let level = 0; level < levels; level += 1) {
+      for (const quote of [ladder.bid[level], ladder.ask[level]]) {
+        if (quote === undefined) continue;
+        orders.push({
+          market,
+          side: quote.side,
+          type: "postOnly",
+          price: quote.price,
+          size: quote.size,
+        });
+      }
+    }
+    return orders;
   }
 
   /**
@@ -1356,6 +1584,8 @@ export class HouseMaker {
       });
     }
     if (plan.reduceOnly) return [];
+    if (this.options.shared)
+      return this.plannedOrders(this.options.shared.ladder(this.options.market));
     const spreadBps = Math.ceil(
       Math.max(this.options.spreadBps, safety ? MAKER_LIMITS.minHalfSpreadBps : 0) +
         plan.extraSpreadBps,

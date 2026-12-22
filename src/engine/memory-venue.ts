@@ -53,6 +53,8 @@ export interface MemoryVenueOptions {
   clock?: Clock;
   insuranceSeedBalance?: bigint;
   maxFundingRateBpsPerUpdate?: number;
+  /** The markets one seat may hold positions or resting orders on at once; `SEAT_MARKET_SLOTS` when absent. */
+  seatMarketSlots?: number;
 }
 
 /** An order that passed the shape checks, on its way through one market. */
@@ -128,6 +130,7 @@ export class MemoryVenue implements Venue {
   private readonly runtimes = new Map<MarketId, MarketRuntime>();
   private readonly listeners = new Set<(fill: Fill) => void>();
   private readonly maxFundingRateBpsPerUpdate: number;
+  private readonly seatMarketSlots: number;
   private readonly configs: readonly MarketConfig[];
   private ordersPlaced = 0;
   private fillSequence = 0;
@@ -135,6 +138,7 @@ export class MemoryVenue implements Venue {
   constructor(options: MemoryVenueOptions = {}) {
     this.clock = options.clock ?? systemClock;
     this.configs = options.markets ?? MARKETS;
+    this.seatMarketSlots = options.seatMarketSlots ?? SEAT_MARKET_SLOTS;
     this.maxFundingRateBpsPerUpdate =
       options.maxFundingRateBpsPerUpdate ?? DEFAULT_MAX_FUNDING_RATE_BPS_PER_UPDATE;
 
@@ -243,7 +247,7 @@ export class MemoryVenue implements Venue {
     const takesSlot = config.kind === "perp" || order.type === "limit" || order.type === "postOnly";
     if (!takesSlot) return false;
     const used = this.marketsInUse(trader, account);
-    return !used.has(config.id) && used.size >= SEAT_MARKET_SLOTS;
+    return !used.has(config.id) && used.size >= this.seatMarketSlots;
   }
 
   async deposit(trader: TraderKey, token: string, amount: bigint): Promise<void> {
@@ -270,7 +274,7 @@ export class MemoryVenue implements Venue {
     if (typeof checked === "string") return reject(checked);
     if (this.lacksSlot(trader, account, config, order)) {
       return reject(
-        `${SLOTS_FULL}: the account already holds positions or orders on ${SEAT_MARKET_SLOTS} other markets`,
+        `${SLOTS_FULL}: the account already holds positions or orders on ${this.seatMarketSlots} other markets`,
       );
     }
 

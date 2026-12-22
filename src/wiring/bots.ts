@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { makerTraderKey } from "../bots/bot-traders.js";
+import { houseSeatTraderKey, makerTraderKey } from "../bots/bot-traders.js";
 import { FundingUpdater } from "../bots/funding-updater.js";
 import { HedgeController, type HedgeGate } from "../hedge/hedge-controller.js";
 import type { HedgeVenue } from "../hedge/hedge-venue.js";
@@ -14,10 +14,12 @@ import { MakerSafety } from "../bots/maker-safety.js";
 import { MakerLedger, makerStatePath } from "../bots/maker-state.js";
 import { NoiseTaker } from "../bots/noise-taker.js";
 import { SeededRandom } from "../bots/rng.js";
+import { SharedHouse } from "../bots/shared-quoting.js";
 import { type Config, isMainnet } from "../config/config.js";
 import { systemClock } from "../engine/clock.js";
 import type { MarketConfig } from "../engine/markets.js";
-import type { Venue } from "../engine/types.js";
+import type { TraderKey, Venue } from "../engine/types.js";
+import { DEFAULT_GLOBAL_SETTINGS } from "../markets/quote-plan.js";
 import {
   MagicblockPrice,
   MagicblockReference,
@@ -143,6 +145,7 @@ const hedgeController = (
   botVenue: Venue,
   hedgeVenue: HedgeVenue | undefined,
   problems: BotProblems,
+  trader: TraderKey,
 ): HedgeController => {
   if (!hedgeVenue) {
     throw new HedgeNotAvailable(
@@ -152,7 +155,6 @@ const hedgeController = (
   if (config.HEDGE_SOFT_UNHEDGED_NUSD >= config.HEDGE_HARD_UNHEDGED_NUSD) {
     throw new HedgeNotAvailable("HEDGE_SOFT_UNHEDGED_NUSD must be below HEDGE_HARD_UNHEDGED_NUSD.");
   }
-  const trader = makerTraderKey(market.id);
   return new HedgeController({
     venue: hedgeVenue,
     clock: systemClock,
@@ -214,7 +216,7 @@ const houseMaker = (
   sizes: BotSizes,
   extras: Pick<
     HouseMakerOptions,
-    "safety" | "marketClosed" | "ledger" | "afterRequote" | "onCurveState"
+    "safety" | "marketClosed" | "ledger" | "afterRequote" | "onCurveState" | "shared"
   >,
 ): HouseMaker =>
   new HouseMaker({
@@ -332,6 +334,25 @@ export const openBots = async (
       "MAGICBLOCK_REFERENCE=on feeds the maker's risk rules, so set HOUSE_MAKER_RISK_RULES=1.",
     );
   }
+  if (config.HOUSE_MAKER_SHARED_BUDGET && config.VENUE !== "memory") {
+    throw new Error(
+      "HOUSE_MAKER_SHARED_BUDGET=1 runs only on the in-memory venue: the rollup venue has no shared seat for the makers.",
+    );
+  }
+  const house = config.HOUSE_MAKER_SHARED_BUDGET
+    ? new SharedHouse({
+        trader: houseSeatTraderKey,
+        quoteToken: "nUSD",
+        seatFloat: config.HOUSE_MAKER_POSITION_LIMIT_NUSD * MAKER_QUOTE_PER_POSITION_LIMIT,
+        settings: {
+          ...DEFAULT_GLOBAL_SETTINGS,
+          levelStepBps: config.HOUSE_MAKER_LEVEL_STEP_BPS,
+          maxSkewBps: config.HOUSE_MAKER_MAX_SKEW_BPS,
+        },
+        onError: (market, error) => problems.onError(`${market} maker tick`, error),
+        onRecovered: (market) => problems.onRecovered(`${market} maker tick`),
+      })
+    : null;
   const magicblock = config.MAGICBLOCK_REFERENCE ? magicblockPrice(config) : null;
   const solReference: ReferenceReader | null = !rules
     ? null
@@ -375,9 +396,19 @@ export const openBots = async (
         null,
       );
     }
+    const shared = house !== null && market.kind === "perp" ? house : undefined;
     const hedge =
       config.HEDGE_ENABLED && reference && ledger && market.base === REFERENCE_BASE_TOKEN
-        ? hedgeController(config, market, ledger, reference, botVenue, hedgeVenue, problems)
+        ? hedgeController(
+            config,
+            market,
+            ledger,
+            reference,
+            botVenue,
+            hedgeVenue,
+            problems,
+            shared?.trader ?? makerTraderKey(market.id),
+          )
         : undefined;
     if (ledger) ledgers.push({ market: market.id, ledger });
     if (hedge) hedges.push({ market: market.id, controller: hedge });
@@ -396,9 +427,11 @@ export const openBots = async (
       ledger,
       afterRequote,
       onCurveState,
+      shared,
     });
     await maker.ensureOpen(botVenue);
     makers.push(maker);
+    if (shared) shared.add(maker);
     if (config.NOISE_TAKERS_ENABLED) takers.push(noiseTaker(config, market, sizes, random));
   }
   await wiring.afterMakersOpen();
@@ -457,11 +490,22 @@ export const openBots = async (
   const start = (): Repeating[] => {
     awakeSinceMs = systemClock.nowMs();
     const loops = [
-      ...makers.map((maker, at) =>
-        loop(`${botMarkets[at].id} maker tick`, config.HOUSE_MAKER_TICK_MS, () =>
-          maker.tick(botVenue),
-        ),
+      ...makers.flatMap((maker, at) =>
+        house !== null && botMarkets[at].kind === "perp"
+          ? []
+          : [
+              loop(`${botMarkets[at].id} maker tick`, config.HOUSE_MAKER_TICK_MS, () =>
+                maker.tick(botVenue),
+              ),
+            ],
       ),
+      ...(house === null
+        ? []
+        : [
+            loop("shared house maker cycle", config.HOUSE_MAKER_TICK_MS, () =>
+              house.cycle(botVenue),
+            ),
+          ]),
       ...hedges.map(({ market, controller }) =>
         loop(`${market} hedge tick`, config.HOUSE_MAKER_TICK_MS, () => controller.tick()),
       ),

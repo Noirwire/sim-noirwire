@@ -4,6 +4,9 @@ const BOT_PREFIX = "bot:";
 
 export const makerTraderKey = (market: MarketId): TraderKey => `${BOT_PREFIX}maker:${market}`;
 
+/** The one seat the perpetual makers trade from when they share a margin budget. */
+export const houseSeatTraderKey: TraderKey = `${BOT_PREFIX}maker`;
+
 export const takerTraderKey = (index: number): TraderKey => `${BOT_PREFIX}taker:${index}`;
 
 export const liquidatorTraderKey: TraderKey = `${BOT_PREFIX}liquidator`;
