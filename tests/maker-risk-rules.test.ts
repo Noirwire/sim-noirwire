@@ -48,6 +48,7 @@ import type {
 import { VenueNotReady } from "../src/engine/venue-not-ready.js";
 import type { HedgeVenue } from "../src/hedge/hedge-venue.js";
 import {
+  MarketReferences,
   type PriceReading,
   type Reference,
   ReferencePrice,
@@ -781,6 +782,19 @@ describe("a house maker's reference price", () => {
     await tick();
     expect(book.orders.length).toBeGreaterThan(0);
     expect(said.notices.join()).toContain("maker resting");
+  });
+
+  it("places no quote in a market that has no reference price source", async () => {
+    const { warmUp, book, feed, tick, said } = await rig("no-reference-source");
+    await warmUp();
+    book.take();
+
+    feed.reference = await new MarketReferences(new Map()).read(PERP);
+    await tick();
+    await tick();
+
+    expect(book.orders).toHaveLength(0);
+    expect(said.notices.join()).toContain(`no reference price source is set for ${PERP}`);
   });
 
   it("does not watch the price again after a pull that the reference caused, but does measure a jump across it", async () => {

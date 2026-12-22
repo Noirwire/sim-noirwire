@@ -122,7 +122,7 @@ interface GoodReference {
 }
 
 export interface MakerSafetyOptions {
-  reference: { read(): Promise<Reference> };
+  reference: { read(market: string): Promise<Reference> };
   risk: MakerRisk;
   control: MakerControl;
   clock: Clock;
@@ -176,7 +176,7 @@ export class MakerSafety {
     risk.report(equity, position, mark, resting);
     if (this.isStopped()) return this.stop();
 
-    const reference = await this.options.reference.read();
+    const reference = await this.options.reference.read(this.options.market);
     const now = clock.nowMs();
     const view = this.railsView(reference, now, mark, equity, position);
     if (reference.ok) this.lastGood = { atMs: now, price: reference.price };

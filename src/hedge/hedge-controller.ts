@@ -33,7 +33,7 @@ export interface HedgeGate {
 export interface HedgeControllerOptions {
   venue: HedgeVenue;
   clock: Clock;
-  reference: { read(): Promise<Reference> };
+  reference: { read(market: string): Promise<Reference> };
   /** The maker's signed SOL position, read from the exchange. */
   makerPosition: () => Promise<bigint>;
   /** The maker's mode, which the kill switch and the loss limits set. */
@@ -195,7 +195,7 @@ export class HedgeController implements HedgeGate {
     }
     this.unmanaged = false;
     this.unmanagedAlertedAtMs = null;
-    const reference = await this.options.reference.read();
+    const reference = await this.options.reference.read(this.options.market);
     if (reference.ok) {
       this.lastPrice = reference.price;
       this.lastPriceAtMs = clock.nowMs();

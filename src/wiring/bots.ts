@@ -26,6 +26,7 @@ import {
   rollupPriceLink,
 } from "../prices/magicblock-price.js";
 import {
+  MarketReferences,
   ReferencePrice,
   type ReferenceReader,
   referenceSources,
@@ -320,13 +321,22 @@ export const openBots = async (
     );
   }
   const magicblock = config.MAGICBLOCK_REFERENCE ? magicblockPrice(config) : null;
-  const reference: ReferenceReader | null = !rules
+  const solReference: ReferenceReader | null = !rules
     ? null
     : magicblock
       ? new MagicblockReference(magicblock, systemClock, {
           maxAgeMs: config.MAGICBLOCK_MAX_AGE_MS,
         })
       : new ReferencePrice(referenceSources(), systemClock);
+  const reference =
+    solReference &&
+    new MarketReferences(
+      new Map(
+        botMarkets
+          .filter((market) => market.base === REFERENCE_BASE_TOKEN)
+          .map((market) => [market.id, solReference]),
+      ),
+    );
   const control = new MakerControl(controlPath(config.DATA_DIR));
   const afterRequote = config.HEALTHCHECK_URL
     ? healthPing(config.HEALTHCHECK_URL, problems)

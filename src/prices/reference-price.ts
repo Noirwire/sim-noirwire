@@ -24,7 +24,22 @@ export type Reference =
 
 /** What the maker's risk rules and the hedge read the reference price from. */
 export interface ReferenceReader {
-  read(): Promise<Reference>;
+  /** The reference price of the market with this id, or the reason there is none. */
+  read(market: string): Promise<Reference>;
+}
+
+/**
+ * Each market's own reference reader. A market with none has no reference price, so its maker
+ * is told why and stands down, as it does for any price it cannot get.
+ */
+export class MarketReferences implements ReferenceReader {
+  constructor(private readonly readers: ReadonlyMap<string, ReferenceReader>) {}
+
+  async read(market: string): Promise<Reference> {
+    const reader = this.readers.get(market);
+    if (!reader) return { ok: false, reason: `no reference price source is set for ${market}` };
+    return reader.read(market);
+  }
 }
 
 export type FetchJson = (url: string) => Promise<unknown>;
