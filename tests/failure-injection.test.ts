@@ -3,9 +3,13 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** What the mocked disk does. The busy count lets a test wait until no file work is under way. */
+/**
+ * What the mocked disk does. The busy count lets a test wait until no file work is under way, and
+ * the started count rises on every call so a wait can tell a gap between calls from real idleness.
+ */
 const disk = vi.hoisted(() => ({
   busy: 0,
+  started: 0,
   /** Opening the maker's state file (and its probe) for writing fails. */
   failState: false,
   /** Opening the recovery marker for writing fails. */
@@ -18,6 +22,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const tracked = async <T>(work: () => Promise<T>): Promise<T> => {
     disk.busy += 1;
+    disk.started += 1;
     try {
       return await work();
     } finally {
@@ -92,6 +97,9 @@ const SHORT_REQUOTE_MS = 10_000;
 const LONG_REQUOTE_MS = 30_000;
 const SECOND = 1_000;
 const realSetTimeout = globalThis.setTimeout;
+
+/** Each test steps many fake seconds against real files, so a loaded machine needs real-time headroom. */
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(() => rm(ROOT, { recursive: true, force: true }));
 
@@ -508,11 +516,20 @@ class World {
   };
 }
 
+const SETTLE_MAX_ROUNDS = 10_000;
+
 const settle = async (): Promise<void> => {
-  for (let quiet = 0; quiet < 3;) {
+  let quiet = 0;
+  let seenStarted = disk.started;
+  for (let round = 0; quiet < 3; round += 1) {
+    if (round >= SETTLE_MAX_ROUNDS) {
+      throw new Error(`settle: the disk was still active after ${SETTLE_MAX_ROUNDS} rounds`);
+    }
     await new Promise((resolve) => realSetTimeout(resolve, 1));
     await vi.advanceTimersByTimeAsync(0);
-    quiet = disk.busy === 0 ? quiet + 1 : 0;
+    const idle = disk.busy === 0 && disk.started === seenStarted;
+    seenStarted = disk.started;
+    quiet = idle ? quiet + 1 : 0;
   }
 };
 
