@@ -7,8 +7,7 @@ import type { MarketConfig } from "../src/engine/markets.js";
 import { MemoryVenue } from "../src/engine/memory-venue.js";
 import { SCALE, absBigInt, roundDownToStep, roundUpToStep } from "../src/engine/money.js";
 import type { MarketId, TraderState, Venue } from "../src/engine/types.js";
-import { MARKET_CATALOGUE, type Market } from "../src/markets/catalogue.js";
-import { MIN_ORDER_NOTIONAL } from "../src/markets/catalogue.js";
+import { MARKET_CATALOGUE, MIN_ORDER_NOTIONAL, type Market } from "../src/markets/catalogue.js";
 import { DEFAULT_GLOBAL_SETTINGS, MAX_RESTING_ORDERS } from "../src/markets/quote-plan.js";
 import { dollars } from "./helpers.js";
 
@@ -250,8 +249,6 @@ export const buildHouse = async (options: HouseOptions = {}): Promise<House> => 
   return state;
 };
 
-const MINIMUM_NOTIONAL = MIN_ORDER_NOTIONAL;
-
 /**
  * What the venue holds against the four limits, worked out from the seat and the markets alone: the
  * order count, the worst case over every market at once against the seat's equity times its
@@ -305,7 +302,7 @@ export const breachesOf = async (
         breaches.push(`${info.id} order off the tick`);
       }
       if (order.remainingSize % info.lotSize !== 0n) breaches.push(`${info.id} order off the lot`);
-      if (order.price !== null && (order.size * order.price) / SCALE < MINIMUM_NOTIONAL) {
+      if (order.price !== null && (order.size * order.price) / SCALE < MIN_ORDER_NOTIONAL) {
         breaches.push(`${info.id} order under the minimum notional`);
       }
     }
