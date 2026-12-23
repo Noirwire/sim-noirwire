@@ -221,3 +221,22 @@ export const sessionState = (market: Market, nowMs: number): SessionState => {
  */
 export const closedWhen = (market: Market): ((nowMs: number) => boolean) | undefined =>
   market.session === "always-open" ? undefined : (nowMs) => sessionState(market, nowMs) !== "open";
+
+export interface SessionWindow {
+  open: boolean;
+  /** When `open` next flips, or null for a market that never closes and for one whose next change is out of reach. */
+  nextChangeAtMs: number | null;
+}
+
+/**
+ * Whether the market is inside its trading session at an instant and when that next changes. The quiet
+ * minutes after an open count as open: the session has begun, only its price is thin.
+ */
+export const sessionWindow = (market: Market, nowMs: number): SessionWindow => {
+  const template = templateOf(market);
+  if (!template) return { open: true, nextChangeAtMs: null };
+  const runs = openRunsAround(template, nowMs);
+  const current = runContaining(runs, nowMs);
+  if (current) return { open: true, nextChangeAtMs: current.end };
+  return { open: false, nextChangeAtMs: runs.find(({ start }) => start > nowMs)?.start ?? null };
+};

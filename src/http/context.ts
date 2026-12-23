@@ -4,6 +4,7 @@ import type { CandleAggregator } from "../data/candles.js";
 import type { FundLedger } from "../data/fund-ledger.js";
 import type { StatsTracker } from "../data/stats.js";
 import type { TapeStore } from "../data/tape-store.js";
+import type { Clock } from "../engine/clock.js";
 import type { Venue } from "../engine/types.js";
 import type { CurveBook } from "../markets/curve-book.js";
 import type { QuestService } from "../quests/quest-service.js";
@@ -52,6 +53,8 @@ export interface AppContext extends Partial<RollupRoutes> {
   /** The service's problem log. Without it a route's unexpected failures are not logged. */
   problems?: RouteProblems;
   venue: Venue;
+  /** Tells the markets route the time for each market's session; the system clock when absent. */
+  clock?: Clock;
   tape: TapeStore;
   candles: CandleAggregator;
   stats: StatsTracker;

@@ -1,9 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { isMainnet } from "../../config/config.js";
+import { systemClock } from "../../engine/clock.js";
 import { VenueNotReady } from "../../engine/venue-not-ready.js";
 import { COLLATERAL_TOKEN } from "../../rollup/tokens.js";
 import type { AppContext } from "../context.js";
-import { money, moneyOrNull } from "../serialize.js";
+import { money, moneyOrNull, serializeMarketListing } from "../serialize.js";
 
 export const registerMarketsRoute = (app: FastifyInstance, ctx: AppContext): void => {
   app.get("/v1/markets", async (_request, reply) => {
@@ -17,6 +18,7 @@ export const registerMarketsRoute = (app: FastifyInstance, ctx: AppContext): voi
     // A service that is waking has not republished its prices yet: what it shows is last seen, not live.
     const waking = ctx.activity.waking;
     const mainnet = isMainnet(ctx.config);
+    const nowMs = (ctx.clock ?? systemClock).nowMs();
     return {
       network: ctx.config.NETWORK,
       simulated: !mainnet,
@@ -35,6 +37,7 @@ export const registerMarketsRoute = (app: FastifyInstance, ctx: AppContext): voi
         change24hPercent: market.change24h,
         volume24h: money(market.volume24h),
         openInterest: moneyOrNull(market.openInterest),
+        ...serializeMarketListing(market, nowMs),
       })),
     };
   });

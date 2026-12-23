@@ -22,6 +22,8 @@ export interface TradingParameters {
   readonly liquidationPenaltyBps: number;
   readonly takerFeeBps: number;
   readonly maxStalePriceMs: number;
+  /** The smallest order, in quote atoms. */
+  readonly minOrderNotional: bigint;
   /** The most open interest, long or short, the market takes. */
   readonly openInterestCapLots: bigint;
   /** The most one trader may hold on one side. */
@@ -43,12 +45,16 @@ export interface Market {
 
 const market = (entry: Market): Market => Object.freeze(entry);
 
+/** One USDC, the smallest order of every market. */
+export const MIN_ORDER_NOTIONAL = 1_000_000n;
+
 const LAUNCH_RISK = {
   initialMarginBps: 2_000,
   maintenanceMarginBps: 1_000,
   liquidationPenaltyBps: 100,
   takerFeeBps: 5,
   maxStalePriceMs: 30_000,
+  minOrderNotional: MIN_ORDER_NOTIONAL,
 } as const;
 
 export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
