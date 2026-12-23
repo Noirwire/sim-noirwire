@@ -901,13 +901,20 @@ export class HouseMaker {
     } catch (error) {
       this.quoting(`its last tick failed: ${firstLine(error)}`);
       this.showNoLevels(this.hold === null ? "paused" : "stood-down");
-      this.options.onCurveState?.(this.curve);
+      this.reportCurve();
       throw error;
     }
     const expired =
       this.restingUntilMs !== null && this.options.clock.nowMs() > this.restingUntilMs;
     if (this.curve.reason === null && expired) this.showNoLevels("paused");
-    this.options.onCurveState?.(this.curve);
+    this.reportCurve();
+  }
+
+  /** The market's tick, as of the last assessment: how far the reference must move to be worth a new curve. */
+  private tickSize: bigint | undefined;
+
+  private reportCurve(): void {
+    this.options.onCurveState?.({ ...this.curve, tickSize: this.tickSize });
   }
 
   /** What the maker confirmed resting as of the last tick: levels, or why there are none. */
@@ -994,6 +1001,7 @@ export class HouseMaker {
     const assessed = begun === null ? await this.assessment(venue) : begun.assessment;
     if (assessed === null) return;
     const { epoch, market, mark, plan } = assessed;
+    this.tickSize = market.tickSize;
     const { safety } = this.options;
     let held = false;
     let heldProblem: unknown;
@@ -1048,6 +1056,8 @@ export class HouseMaker {
         ? shared.ladder(this.options.market) !== null
         : this.dueForRequote(next, now);
     if (!due) {
+      // The orders standing are unchanged, but the curve carries the reference as it is now.
+      if (this.curve.reason === null) this.curve = { ...this.curve, referencePrice: next.centre };
       // A consumed ladder is requoted on the next tick, so the risk rules first see the seat after the fill.
       if (await this.sidesConsumed(venue, next, now, epoch)) this.consumed = true;
       // The ladder from the last requote still stands, so a read that failed since is not silence.

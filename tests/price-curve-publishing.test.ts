@@ -16,7 +16,7 @@ import { placingOrdersThrough, rejectedOrder } from "../src/engine/venue-orders.
 import { Hub } from "../src/http/hub.js";
 import type { AppContext } from "../src/http/context.js";
 import { buildServer } from "../src/http/server.js";
-import { CurveBook } from "../src/markets/curve-book.js";
+import { CurveBook, type CurveState } from "../src/markets/curve-book.js";
 import { CURVE_MAX_AGE_MS, type PriceCurve } from "../src/markets/price-curve.js";
 import type { PriceSource } from "../src/prices/price-source.js";
 import { dollars, makeVenue, openFunded, publish } from "./helpers.js";
@@ -32,7 +32,16 @@ interface Steering {
 }
 
 /** A maker reporting to a curve book, on the in-memory venue, with its plan and its venue steerable. */
-const reportingMaker = async () => {
+interface MakerSetup {
+  /** Without a curve book the maker is told nothing about curves and reads nothing extra. */
+  reporting?: boolean;
+  /** The maker's settings: the defaults of the service's configuration, unless the test says otherwise. */
+  quoting?: { spreadBps: number; requoteThresholdBps: number; requoteIntervalMs: number };
+}
+
+const reportingMaker = async (setup: MakerSetup = {}) => {
+  const { reporting = true, quoting } = setup;
+  const calls: string[] = [];
   const { venue: memory, clock } = makeVenue();
   await publish(memory, clock, PERP, 100);
   await openFunded(memory, "taker", { nUSD: 100_000 });
@@ -67,7 +76,18 @@ const reportingMaker = async () => {
         };
       }
       const value = Reflect.get(target, property) as unknown;
-      return typeof value === "function" ? value.bind(target) : value;
+      if (typeof value !== "function") return value;
+      const call = value.bind(target) as (...args: unknown[]) => unknown;
+      return property === "placeOrder" || property === "cancelAll" || property === "cancelOrder"
+        ? (...args: unknown[]) => {
+            calls.push(
+              `${String(property)} ${JSON.stringify(args, (_key, part: unknown) =>
+                typeof part === "bigint" ? `${part}n` : part,
+              )}`,
+            );
+            return call(...args);
+          }
+        : call;
     },
   }) as Venue;
   const published: PriceCurve[] = [];
@@ -78,11 +98,9 @@ const reportingMaker = async () => {
     baseToken: "SOL",
     quoteToken: "nUSD",
     levels: 2,
-    spreadBps: 10,
     levelStepBps: 5,
     baseSizePerLevel: dollars(1),
-    requoteThresholdBps: 5,
-    requoteIntervalMs: REQUOTE_MS,
+    ...(quoting ?? { spreadBps: 10, requoteThresholdBps: 5, requoteIntervalMs: REQUOTE_MS }),
     positionLimitNotional: dollars(1_000),
     maxSkewBps: 20,
     lotSize: 1_000n,
@@ -90,14 +108,14 @@ const reportingMaker = async () => {
     startingBaseBalance: 0n,
     clock,
     safety,
-    onCurveState: (state) => book.report(PERP, state),
+    ...(reporting ? { onCurveState: (state: CurveState) => book.report(PERP, state) } : {}),
   });
   await maker.ensureOpen(venue);
   const tick = async (advanceMs = 0): Promise<void> => {
     clock.advance(advanceMs);
     await maker.tick(venue);
   };
-  return { memory, clock, steering, published, book, maker, tick };
+  return { memory, clock, steering, published, book, maker, tick, calls };
 };
 
 describe("the curve of the house maker's resting orders", () => {
@@ -186,6 +204,122 @@ describe("the curve of the house maker's resting orders", () => {
     expect(book.current(PERP)!.stale).toBe(true);
     await tick();
     expect(book.current(PERP)!.stale).toBe(false);
+  });
+});
+
+describe("the curve's reference price between requotes", () => {
+  const SERVICE_DEFAULTS = { spreadBps: 15, requoteThresholdBps: 12, requoteIntervalMs: 90_000 };
+  const setup = { quoting: SERVICE_DEFAULTS };
+
+  it("carries the current reference while the orders stand: 11 bps down is inside the requote threshold", async () => {
+    const { memory, clock, published, book, tick } = await reportingMaker(setup);
+    await tick();
+    const first = book.current(PERP)!.curve;
+    expect(first.referencePrice).toBe(dollars(100));
+    const askBefore = first.asks[0].price;
+
+    await publish(memory, clock, PERP, 99.89);
+    const live = (await memory.markets()).find((market) => market.id === PERP)!.markPrice!;
+    expect(live).toBe(dollars(99.89));
+    await tick(1_000);
+
+    const { curve } = book.current(PERP)!;
+    // The orders did not change: the levels are those of the first curve.
+    expect(curve.asks[0].price).toBe(askBefore);
+    expect(curve.bids).toEqual(first.bids);
+    // The reference is the live one, so the distance a client works out is the real one.
+    expect(curve.referencePrice).toBe(live);
+    expect(curve.sequence).toBe(2);
+    expect(published.map((one) => one.sequence)).toEqual([1, 2]);
+  });
+
+  it("keeps a resting level that is through the live reference", async () => {
+    const { memory, clock, steering, book, tick } = await reportingMaker({
+      quoting: { spreadBps: 15, requoteThresholdBps: 50, requoteIntervalMs: 90_000 },
+    });
+    await tick();
+    const askBefore = book.current(PERP)!.curve.asks[0].price;
+    // 30 bps down: inside this maker's threshold, past its first ask.
+    steering.plan = null;
+    await publish(memory, clock, PERP, 99.7);
+    await tick(1_000);
+    const { curve } = book.current(PERP)!;
+    expect(curve.referencePrice).toBe(dollars(99.7));
+    expect(curve.asks[0].price).toBe(askBefore);
+    expect(curve.bids[0].price).toBeGreaterThan(curve.referencePrice! - 1n);
+  });
+
+  it("publishes a moved reference at most once a second and not at all when nothing moved", async () => {
+    const { memory, clock, published, tick } = await reportingMaker(setup);
+    await tick();
+    expect(published).toHaveLength(1);
+
+    await publish(memory, clock, PERP, 99.95);
+    await tick(10);
+    expect(published).toHaveLength(1);
+
+    await tick(1_000);
+    expect(published.map((curve) => curve.sequence)).toEqual([1, 2]);
+    expect(published[1].referencePrice).toBe(dollars(99.95));
+
+    await publish(memory, clock, PERP, 99.97);
+    await tick(500);
+    expect(published).toHaveLength(2);
+    await tick(500);
+    expect(published.map((curve) => curve.sequence)).toEqual([1, 2, 3]);
+    expect(published[2].referencePrice).toBe(dollars(99.97));
+
+    await tick(5_000);
+    expect(published).toHaveLength(3);
+  });
+
+  it("does not publish for a move of less than a tick", () => {
+    const { venue, clock } = makeVenue();
+    void venue;
+    const published: PriceCurve[] = [];
+    const book = new CurveBook(clock, (curve) => published.push(curve));
+    const state = (referencePrice: bigint): CurveState => ({
+      reason: null,
+      referencePrice,
+      resting: [{ side: "buy", price: dollars(99), size: dollars(1) }],
+      headroom: null,
+      tickSize: 1_000n,
+    });
+    book.report(PERP, state(dollars(100)));
+    clock.advance(2_000);
+    book.report(PERP, state(dollars(100) + 999n));
+    expect(published).toHaveLength(1);
+    expect(book.current(PERP)!.curve.referencePrice).toBe(dollars(100));
+    book.report(PERP, state(dollars(100) + 1_000n));
+    expect(published.map((curve) => curve.sequence)).toEqual([1, 2]);
+    expect(published[1].asOfMs).toBe(clock.nowMs());
+  });
+
+  it("keeps the stale flag: a reference-only republication is a confirmation too, and silence still goes stale", async () => {
+    const { memory, clock, book, tick } = await reportingMaker(setup);
+    await tick();
+    clock.advance(CURVE_MAX_AGE_MS + 1);
+    expect(book.current(PERP)!.stale).toBe(true);
+    await publish(memory, clock, PERP, 99.95);
+    await tick();
+    expect(book.current(PERP)!.stale).toBe(false);
+  });
+
+  it("places and cancels exactly the same orders with and without a curve book over a scripted price path", async () => {
+    const path = [100, 99.95, 99.89, 99.8, 99.5, 99.5, 100.4, 100.41, 101.5, 101.5];
+    const run = async (reporting: boolean) => {
+      const { memory, clock, tick, calls } = await reportingMaker({ ...setup, reporting });
+      await tick();
+      for (const price of path) {
+        await publish(memory, clock, PERP, price);
+        await tick(1_500);
+      }
+      return calls;
+    };
+    const without = await run(false);
+    const withBook = await run(true);
+    expect(without.length).toBeGreaterThan(10);
+    expect(withBook).toEqual(without);
   });
 });
 
