@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HOUSE_INSURANCE } from "../src/engine/memory-venue.js";
+import { HOUSE_FEES, HOUSE_INSURANCE } from "../src/engine/memory-venue.js";
 import { dollars, makeVenue, openFunded, publish } from "./helpers.js";
 
 const PERP = "NSOL-PERP";
@@ -212,51 +212,64 @@ describe("MemoryVenue perpetuals", () => {
 
     const longBefore = (await venue.traderState("long")).balances.nUSD!.balance;
     const shortBefore = (await venue.traderState("short")).balances.nUSD!.balance;
+    const feesBefore = (await venue.traderState(HOUSE_FEES)).balances.nUSD!.balance;
 
-    // Touch both positions (a reduce-only no-op-sized trade) to settle funding.
+    // Touch both positions with a reduce-only trade at the entry price (above the venue's minimum
+    // order value, so it fills) to settle funding. The premium book comes off first, so the touches
+    // fill against each other's quotes at the entry price and realise no profit or loss.
+    await venue.cancelAll("mm-bid", PERP);
+    await venue.cancelAll("mm-ask", PERP);
     await venue.placeOrder("mm-bid", {
       market: PERP,
-      side: "sell",
+      side: "buy",
       type: "postOnly",
-      price: dollars(100.01),
-      size: dollars(0.001),
+      price: dollars(100),
+      size: dollars(0.02),
     });
     await venue.placeOrder("long", {
       market: PERP,
       side: "sell",
       type: "ioc",
-      price: dollars(100.01),
-      size: dollars(0.001),
+      price: dollars(100),
+      size: dollars(0.02),
       reduceOnly: true,
     });
     await venue.placeOrder("mm-ask", {
       market: PERP,
-      side: "buy",
+      side: "sell",
       type: "postOnly",
-      price: dollars(99.99),
-      size: dollars(0.001),
+      price: dollars(100),
+      size: dollars(0.02),
     });
     await venue.placeOrder("short", {
       market: PERP,
       side: "buy",
       type: "ioc",
-      price: dollars(99.99),
-      size: dollars(0.001),
+      price: dollars(100),
+      size: dollars(0.02),
       reduceOnly: true,
     });
 
     const longAfter = (await venue.traderState("long")).balances.nUSD!.balance;
     const shortAfter = (await venue.traderState("short")).balances.nUSD!.balance;
 
-    // The touching trades themselves are tiny and symmetric in notional, so
-    // the dominant balance change is the funding settlement; what matters is
-    // that insurance absorbed exactly the combined change (zero-sum).
+    // The touching trades fill at the entry price, so they realise no profit or loss; what moves
+    // each balance is the funding settlement and the taker fee, and nothing leaves the sum of
+    // the two traders, the insurance fund and the fee account (zero-sum).
     const insuranceBefore = dollars(10_000_000);
     const insuranceAfter = (await venue.traderState(HOUSE_INSURANCE)).balances.nUSD!.balance;
+    const feesAfter = (await venue.traderState(HOUSE_FEES)).balances.nUSD!.balance;
     const longDelta = longAfter - longBefore;
     const shortDelta = shortAfter - shortBefore;
     const insuranceDelta = insuranceAfter - insuranceBefore;
-    expect(longDelta + shortDelta + insuranceDelta).toBe(0n);
+    expect(longDelta + shortDelta + insuranceDelta + (feesAfter - feesBefore)).toBe(0n);
+    // The positions opened, the funding moved real money, and the two payments cancel exactly.
+    expect((await venue.traderState("long")).positions[PERP]?.size).toBe(dollars(0.98));
+    expect((await venue.traderState("short")).positions[PERP]?.size).toBe(-dollars(0.98));
+    expect(longDelta).not.toBe(0n);
+    expect(shortDelta).not.toBe(0n);
+    expect(feesAfter - feesBefore).toBeGreaterThan(0n);
+    expect(insuranceDelta).toBe(0n);
   });
 
   const closeBothAfterPremium = async (

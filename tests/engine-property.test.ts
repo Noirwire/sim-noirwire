@@ -106,7 +106,8 @@ describe("MemoryVenue property test", () => {
           const side: Side = random.nextBool() ? "buy" : "sell";
           const type = random.pick(ORDER_TYPES);
           const lotSize = market === "NNVDA-PERP" ? 100n : 1_000n;
-          const size = lotSize * BigInt(random.nextInt(1, 20));
+          const lotsPerUsdc = 10_000n / lotSize;
+          const size = lotSize * lotsPerUsdc * BigInt(random.nextInt(1, 20));
           const priceDrift = random.nextInt(-5, 5);
           const price = dollars(100 + priceDrift);
           const reduceOnly = market !== SPOT && random.nextBool();
