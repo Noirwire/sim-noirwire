@@ -25,7 +25,7 @@ interface ListedMarket {
   name: string;
   priceDecimals: number;
   minOrderNotional: string;
-  session: { open: boolean; nextChangeAtMs: number | null };
+  session: { open: boolean; nextChangeAtMs: number | null; followingChangeAtMs: number | null };
   [field: string]: unknown;
 }
 
@@ -79,7 +79,7 @@ describe("GET /v1/markets listing fields", () => {
       name: "Solana",
       priceDecimals: 2,
       minOrderNotional: "1.000000",
-      session: { open: true, nextChangeAtMs: null },
+      session: { open: true, nextChangeAtMs: null, followingChangeAtMs: null },
     });
     expect(markets["NBTC-PERP"]?.priceDecimals).toBe(0);
     expect(markets["NETH-PERP"]?.priceDecimals).toBe(1);
@@ -94,7 +94,11 @@ describe("GET /v1/markets listing fields", () => {
       name: "NVIDIA",
       priceDecimals: 2,
       minOrderNotional: "1.000000",
-      session: { open: true, nextChangeAtMs: at("2026-12-24T18:00:00") },
+      session: {
+        open: true,
+        nextChangeAtMs: at("2026-12-24T18:00:00"),
+        followingChangeAtMs: at("2026-12-28T01:00:00"),
+      },
     });
   });
 
@@ -104,6 +108,7 @@ describe("GET /v1/markets listing fields", () => {
     expect(markets["NNVDA-PERP"]?.session).toEqual({
       open: false,
       nextChangeAtMs: at("2026-12-21T01:00:00"),
+      followingChangeAtMs: at("2026-12-24T18:00:00"),
     });
   });
 
@@ -114,7 +119,11 @@ describe("GET /v1/markets listing fields", () => {
       group: "metal",
       name: "Gold",
       priceDecimals: 2,
-      session: { open: true, nextChangeAtMs: at("2026-12-23T22:00:00") },
+      session: {
+        open: true,
+        nextChangeAtMs: at("2026-12-23T22:00:00"),
+        followingChangeAtMs: at("2026-12-23T23:00:00"),
+      },
     });
     expect(markets["NXAG-PERP"]?.priceDecimals).toBe(3);
   });
@@ -126,7 +135,7 @@ describe("GET /v1/markets listing fields", () => {
       group: "index",
       name: "S&P 500 token",
       priceDecimals: 2,
-      session: { open: true, nextChangeAtMs: null },
+      session: { open: true, nextChangeAtMs: null, followingChangeAtMs: null },
     });
   });
 
@@ -138,7 +147,7 @@ describe("GET /v1/markets listing fields", () => {
       name: "SOL",
       priceDecimals: 2,
       minOrderNotional: "1.000000",
-      session: { open: true, nextChangeAtMs: null },
+      session: { open: true, nextChangeAtMs: null, followingChangeAtMs: null },
     });
   });
 
@@ -170,7 +179,7 @@ describe("GET /v1/markets listing fields", () => {
       name: "SOL",
       priceDecimals: 2,
       minOrderNotional: "1.000000",
-      session: { open: true, nextChangeAtMs: null },
+      session: { open: true, nextChangeAtMs: null, followingChangeAtMs: null },
     });
   });
 });

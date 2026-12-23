@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Market, marketBySymbol } from "../src/markets/catalogue.js";
-import { REOPENING_QUIET_MS, sessionState } from "../src/markets/sessions.js";
+import { REOPENING_QUIET_MS, sessionState, sessionWindow } from "../src/markets/sessions.js";
 
 const at = (utc: string): number => Date.parse(`${utc}Z`);
 
@@ -94,6 +94,116 @@ describe("the markets that never close", () => {
     for (const instant of [at("2026-12-19T17:00:00"), at("2026-12-25T17:00:00")]) {
       expect(sessionState(SOL, instant)).toBe("open");
       expect(sessionState(SPY, instant)).toBe("open");
+    }
+  });
+});
+
+describe("the session window and the change after the next one", () => {
+  const SILVER = market("XAG");
+
+  it("tells a stock open on a Wednesday when it closes early and when it next reopens", () => {
+    expect(sessionWindow(NVDA, at("2026-12-23T17:00:00"))).toEqual({
+      open: true,
+      nextChangeAtMs: at("2026-12-24T18:00:00"),
+      followingChangeAtMs: at("2026-12-28T01:00:00"),
+    });
+  });
+
+  it("tells a stock shut over a weekend when it opens and when it closes after", () => {
+    expect(sessionWindow(NVDA, at("2026-12-19T17:00:00"))).toEqual({
+      open: false,
+      nextChangeAtMs: at("2026-12-21T01:00:00"),
+      followingChangeAtMs: at("2026-12-24T18:00:00"),
+    });
+  });
+
+  it("shows the one hour weekday break of gold and silver", () => {
+    for (const metal of [GOLD, SILVER]) {
+      expect(sessionWindow(metal, at("2026-12-23T12:00:00"))).toEqual({
+        open: true,
+        nextChangeAtMs: at("2026-12-23T22:00:00"),
+        followingChangeAtMs: at("2026-12-23T23:00:00"),
+      });
+    }
+  });
+
+  it("shows the weekend closure of gold from a Friday", () => {
+    expect(sessionWindow(GOLD, at("2026-12-18T14:00:00"))).toEqual({
+      open: true,
+      nextChangeAtMs: at("2026-12-18T22:00:00"),
+      followingChangeAtMs: at("2026-12-20T23:00:00"),
+    });
+  });
+
+  it("skips a holiday: Thanksgiving shortens the week and the reopening is the Friday morning", () => {
+    expect(sessionWindow(NVDA, at("2026-11-25T15:00:00"))).toEqual({
+      open: true,
+      nextChangeAtMs: at("2026-11-26T01:00:00"),
+      followingChangeAtMs: at("2026-11-27T09:00:00"),
+    });
+  });
+
+  it("closes at 13:00 on an early close day and the next close is the end of the following run", () => {
+    expect(sessionWindow(NVDA, at("2026-12-24T19:00:00"))).toEqual({
+      open: false,
+      nextChangeAtMs: at("2026-12-28T01:00:00"),
+      followingChangeAtMs: at("2027-01-01T01:00:00"),
+    });
+  });
+
+  it("opens on Sunday evening in New York across both daylight saving changes", () => {
+    expect(sessionWindow(NVDA, at("2026-10-31T17:00:00"))).toMatchObject({
+      nextChangeAtMs: at("2026-11-02T01:00:00"),
+      followingChangeAtMs: at("2026-11-07T01:00:00"),
+    });
+    expect(sessionWindow(NVDA, at("2027-03-13T17:00:00"))).toMatchObject({
+      nextChangeAtMs: at("2027-03-15T00:00:00"),
+      followingChangeAtMs: at("2027-03-20T00:00:00"),
+    });
+    expect(sessionWindow(GOLD, at("2026-11-01T12:00:00"))).toMatchObject({
+      open: false,
+      nextChangeAtMs: at("2026-11-01T23:00:00"),
+    });
+    expect(sessionWindow(GOLD, at("2027-03-14T12:00:00"))).toMatchObject({
+      open: false,
+      nextChangeAtMs: at("2027-03-14T22:00:00"),
+    });
+  });
+
+  it("is null for both changes on a market with no session template", () => {
+    expect(sessionWindow(SOL, at("2026-12-19T17:00:00"))).toEqual({
+      open: true,
+      nextChangeAtMs: null,
+      followingChangeAtMs: null,
+    });
+    expect(sessionWindow(SPY, at("2026-12-25T17:00:00"))).toEqual({
+      open: true,
+      nextChangeAtMs: null,
+      followingChangeAtMs: null,
+    });
+  });
+
+  it("keeps the two changes in order and consistent with the window at the next change", () => {
+    const sweeps = [
+      at("2026-10-28T00:00:00"),
+      at("2026-11-24T00:00:00"),
+      at("2026-12-21T00:00:00"),
+      at("2027-03-11T00:00:00"),
+    ];
+    const step = 4 * 60 * 60_000 + 7 * 60_000;
+    for (const market of [NVDA, GOLD, SILVER]) {
+      for (const from of sweeps) {
+        for (let now = from; now < from + 8 * 24 * 60 * 60_000; now += step) {
+          const window = sessionWindow(market, now);
+          if (window.nextChangeAtMs === null) throw new Error("next change out of reach");
+          expect(window.nextChangeAtMs).toBeGreaterThan(now);
+          if (window.followingChangeAtMs === null) throw new Error("following change out of reach");
+          expect(window.followingChangeAtMs).toBeGreaterThan(window.nextChangeAtMs);
+          const atNext = sessionWindow(market, window.nextChangeAtMs);
+          expect(atNext.open).toBe(!window.open);
+          expect(atNext.nextChangeAtMs).toBe(window.followingChangeAtMs);
+        }
+      }
     }
   });
 });

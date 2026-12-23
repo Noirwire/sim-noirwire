@@ -48,7 +48,9 @@ export const serializeMarketListing = (
     name: listed?.name ?? market.base,
     priceDecimals: priceDecimalsOf(market.tickSize),
     minOrderNotional: money(minOrderNotionalOf(market.id)),
-    session: listed ? sessionWindow(listed, nowMs) : { open: true, nextChangeAtMs: null },
+    session: listed
+      ? sessionWindow(listed, nowMs)
+      : { open: true, nextChangeAtMs: null, followingChangeAtMs: null },
   };
 };
 
