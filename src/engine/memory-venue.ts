@@ -118,8 +118,9 @@ const longSize = (position: Position): bigint => (position.size > 0n ? position.
 const unrealizedPnl = (position: Position, markPrice: bigint): bigint =>
   mulDivScale(position.size, markPrice - position.entryPrice);
 
+/** Signed amount owed to the position: longs pay when the index rose, shorts receive. */
 const pendingFunding = (position: Position, fundingIndex: bigint): bigint =>
-  mulDivScale(position.size, fundingIndex - position.fundingIndexSnapshot);
+  -mulDivScale(position.size, fundingIndex - position.fundingIndexSnapshot);
 
 const statusOf = (size: bigint, filled: bigint, resting: bigint): OrderStatus => {
   if (resting > 0n) return filled > 0n ? "partiallyFilled" : "open";

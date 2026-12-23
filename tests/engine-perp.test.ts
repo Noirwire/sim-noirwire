@@ -259,6 +259,84 @@ describe("MemoryVenue perpetuals", () => {
     expect(longDelta + shortDelta + insuranceDelta).toBe(0n);
   });
 
+  const closeBothAfterPremium = async (
+    applyFunding: boolean,
+  ): Promise<{ long: bigint; short: bigint; insurance: bigint }> => {
+    const { venue, clock } = makeVenue({ maxFundingRateBpsPerUpdate: 10_000 });
+    await openFunded(venue, "long", { nUSD: 1000 });
+    await openFunded(venue, "short", { nUSD: 1000 });
+    await openFunded(venue, "mm-bid", { nUSD: 1000 });
+    await openFunded(venue, "mm-ask", { nUSD: 1000 });
+    await publish(venue, clock, PERP, 100);
+
+    await venue.placeOrder("short", {
+      market: PERP,
+      side: "sell",
+      type: "limit",
+      price: dollars(100),
+      size: dollars(1),
+    });
+    await venue.placeOrder("long", {
+      market: PERP,
+      side: "buy",
+      type: "ioc",
+      price: dollars(100),
+      size: dollars(1),
+    });
+    await venue.placeOrder("mm-bid", {
+      market: PERP,
+      side: "buy",
+      type: "postOnly",
+      price: dollars(104),
+      size: dollars(1),
+    });
+    await venue.placeOrder("mm-ask", {
+      market: PERP,
+      side: "sell",
+      type: "postOnly",
+      price: dollars(106),
+      size: dollars(1),
+    });
+    if (applyFunding) await venue.updateFunding(PERP);
+
+    await venue.placeOrder("long", {
+      market: PERP,
+      side: "sell",
+      type: "ioc",
+      price: dollars(100),
+      size: dollars(1),
+      reduceOnly: true,
+    });
+    await venue.placeOrder("short", {
+      market: PERP,
+      side: "buy",
+      type: "ioc",
+      price: dollars(110),
+      size: dollars(1),
+      reduceOnly: true,
+    });
+
+    return {
+      long: (await venue.traderState("long")).balances.nUSD!.balance,
+      short: (await venue.traderState("short")).balances.nUSD!.balance,
+      insurance: (await venue.traderState(HOUSE_INSURANCE)).balances.nUSD!.balance,
+    };
+  };
+
+  it("when the book trades above the mark the long pays funding and the short receives it", async () => {
+    const without = await closeBothAfterPremium(false);
+    const withFunding = await closeBothAfterPremium(true);
+
+    const longChange = withFunding.long - without.long;
+    const shortChange = withFunding.short - without.short;
+    const insuranceChange = withFunding.insurance - without.insurance;
+
+    expect(longChange).toBeLessThan(0n);
+    expect(shortChange).toBeGreaterThan(0n);
+    expect(longChange + shortChange + insuranceChange).toBe(0n);
+    expect(longChange + shortChange).toBe(0n);
+  });
+
   it("liquidation moves the position to the liquidator and the penalty favours them", async () => {
     const { venue, clock } = makeVenue();
     await openFunded(venue, "long", { nUSD: 15 });
