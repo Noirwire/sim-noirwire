@@ -2,7 +2,17 @@ import { Account, type Position } from "./accounts.js";
 import { type Clock, systemClock } from "./clock.js";
 import { DAY_MS, DayVolume, PriceHistory, percentChange } from "./day-window.js";
 import { MARKETS, type MarketConfig, maxLeverageAt } from "./markets.js";
-import { SCALE, absBigInt, bpsOf, divScale, minBigInt, mulDivScale, signOf } from "./money.js";
+import { minOrderNotionalOf } from "../markets/catalogue.js";
+import {
+  SCALE,
+  absBigInt,
+  bpsOf,
+  divScale,
+  minBigInt,
+  mulDivScale,
+  signOf,
+  toDecimalString,
+} from "./money.js";
 import { OrderBook, type RestingOrder } from "./order-book.js";
 import { randomTag } from "./tag.js";
 import type {
@@ -18,7 +28,7 @@ import type {
   TraderState,
   Venue,
 } from "./types.js";
-import { NOT_SEATED, SLOTS_FULL, rejectedOrder } from "./venue-orders.js";
+import { NOTIONAL_TOO_SMALL, NOT_SEATED, SLOTS_FULL, rejectedOrder } from "./venue-orders.js";
 
 export const HOUSE_FEES: TraderKey = "house:fees";
 export const HOUSE_INSURANCE: TraderKey = "house:insurance";
@@ -508,6 +518,13 @@ export class MemoryVenue implements Venue {
       const reducible = minBigInt(incoming.size, absBigInt(position.size));
       incoming.size = reducible - (reducible % config.lotSize);
       if (!reduces || incoming.size === 0n) return "reduce-only: no position to reduce";
+    }
+
+    const minimum = minOrderNotionalOf(config.id);
+    const closesWholePosition = incoming.reduceOnly && incoming.size === absBigInt(position.size);
+    const orderPrice = incoming.type === "market" ? runtime.markPrice : bound;
+    if (!closesWholePosition && mulDivScale(incoming.size, orderPrice) < minimum) {
+      return `${NOTIONAL_TOO_SMALL}: the order is worth less than the market's minimum of ${toDecimalString(minimum)} nUSD`;
     }
 
     const resultingSize = position.size + (side === "buy" ? incoming.size : -incoming.size);

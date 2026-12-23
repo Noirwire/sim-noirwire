@@ -172,7 +172,7 @@ const ladderOf = (draft: SideDraft, total: bigint, settings: GlobalSettings): Si
     );
     const lowest = prices.reduce(minBigInt);
     if (lowest <= 0n) continue;
-    if (size <= 0n || notionalOf(size, lowest) < settings.minOrderNotional) continue;
+    if (size <= 0n || notionalOf(size, lowest) < market.settings.minOrderNotional) continue;
     return { quotes: prices.map((price): PlannedQuote => ({ side, price, size })) };
   }
   const priced = priceOf(side, market, baseSpread) > 0n;

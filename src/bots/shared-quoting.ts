@@ -1,4 +1,5 @@
 import { SCALE } from "../engine/money.js";
+import { minOrderNotionalOf } from "../markets/catalogue.js";
 import type {
   MarketId,
   MarketInfo,
@@ -200,6 +201,7 @@ export class SharedHouse implements SharedQuotes {
       markets: this.makers.map((maker, at) =>
         this.marketInput(
           at,
+          maker.market,
           infos.find((info) => info.id === maker.market),
           verdicts[at]!,
         ),
@@ -271,6 +273,7 @@ export class SharedHouse implements SharedQuotes {
 
   private marketInput(
     at: number,
+    market: MarketId,
     info: MarketInfo | undefined,
     verdict: CycleVerdict,
   ): MarketInput {
@@ -293,6 +296,7 @@ export class SharedHouse implements SharedQuotes {
         sizePerSide: quote ? (BigInt(quote.levels) * quote.levelUnits * markPrice) / SCALE : 0n,
         levels: quote?.levels ?? 0,
         maxPosition: quote?.positionLimitNotional ?? 0n,
+        minOrderNotional: minOrderNotionalOf(market),
       },
     };
   }

@@ -1843,7 +1843,7 @@ const SKEW_SHAPE = {
   levels: 1,
   spreadBps: 15,
   levelStepBps: 5,
-  baseSizePerLevel: 1n,
+  baseSizePerLevel: 1_000_000n,
   maxSkewBps: 20,
   lotSize: 1n,
 };
@@ -3302,8 +3302,8 @@ describe("the skew uses exact integer ratios", () => {
     const small = ladderOrders(shape, {
       mark: dollars(150),
       tickSize: dollars(0.01),
-      position: 1n,
-      positionLimit: 2n,
+      position: 1_000_000n,
+      positionLimit: 2_000_000n,
     });
     const huge = ladderOrders(shape, {
       mark: dollars(150),

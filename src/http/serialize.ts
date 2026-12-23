@@ -1,7 +1,7 @@
 import type { Candle } from "../data/candles.js";
 import { toDecimalString } from "../engine/money.js";
 import type { Fill } from "../engine/types.js";
-import { MIN_ORDER_NOTIONAL, marketByPerpetualId } from "../markets/catalogue.js";
+import { marketByPerpetualId, minOrderNotionalOf } from "../markets/catalogue.js";
 import type { PriceCurve } from "../markets/price-curve.js";
 import { sessionWindow } from "../markets/sessions.js";
 import { SCALE_DECIMALS } from "../engine/money.js";
@@ -47,7 +47,7 @@ export const serializeMarketListing = (
     group: listed?.assetClass ?? "crypto",
     name: listed?.name ?? market.base,
     priceDecimals: priceDecimalsOf(market.tickSize),
-    minOrderNotional: money(listed?.trading.minOrderNotional ?? MIN_ORDER_NOTIONAL),
+    minOrderNotional: money(minOrderNotionalOf(market.id)),
     session: listed ? sessionWindow(listed, nowMs) : { open: true, nextChangeAtMs: null },
   };
 };

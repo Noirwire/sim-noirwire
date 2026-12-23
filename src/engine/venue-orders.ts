@@ -28,6 +28,9 @@ export const isNotSeated = (reason: string | undefined): boolean =>
 /** The name a venue gives the refusal of an order that needs a fifth market on a seat. The program's own is `SlotsFull` (93). */
 export const SLOTS_FULL = "SlotsFull";
 
+/** The name a venue gives the refusal of an order worth less than its market's minimum. The program's own is `NotionalTooSmall` (6036). */
+export const NOTIONAL_TOO_SMALL = "NotionalTooSmall";
+
 /** An order the venue proves did not run, for a cause that passes by itself: shown as rejected, flagged as such. */
 export const unrunOrder = (
   orderId: string,

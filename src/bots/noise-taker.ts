@@ -1,6 +1,7 @@
 import type { Clock } from "../engine/clock.js";
-import { bpsOf, roundDownToStep, roundUpToStep } from "../engine/money.js";
+import { SCALE, bpsOf, maxBigInt, roundDownToStep, roundUpToStep } from "../engine/money.js";
 import type { MarketId, MarketInfo, NewOrder, TraderKey, Venue } from "../engine/types.js";
+import { minOrderNotionalOf } from "../markets/catalogue.js";
 import { takerTraderKey } from "./bot-traders.js";
 import type { SeededRandom } from "./rng.js";
 
@@ -54,12 +55,14 @@ export class NoiseTaker {
       side === "buy"
         ? roundUpToStep(mark + slippage, tickSize)
         : roundDownToStep(mark > slippage ? mark - slippage : tickSize, tickSize);
+    const minimum = minOrderNotionalOf(market);
+    const leastUnits = roundUpToStep((minimum * SCALE + mark - 1n) / mark, lotSize);
     return {
       market,
       side,
       type: "market",
       price: worstPrice,
-      size: size < lotSize ? lotSize : size,
+      size: maxBigInt(size < lotSize ? lotSize : size, leastUnits),
     };
   }
 

@@ -278,7 +278,7 @@ describe("the shared plan over many random seats", () => {
           expect(quote.size % market.lotSize, `seed ${seed}`).toBe(0n);
           expect(quote.size, `seed ${seed}`).toBeGreaterThan(0n);
           expect(notionalAtMark(quote.size, quote.price), `seed ${seed}`).toBeGreaterThanOrEqual(
-            DEFAULT_GLOBAL_SETTINGS.minOrderNotional,
+            market.settings.minOrderNotional,
           );
         }
       }

@@ -262,5 +262,9 @@ export const MARKET_CATALOGUE: readonly Market[] = Object.freeze([
 export const marketByPerpetualId = (marketId: MarketId): Market | undefined =>
   MARKET_CATALOGUE.find((entry) => entry.trading.marketId === marketId);
 
+/** The smallest order of a perpetual; one the catalogue does not list takes the default. */
+export const minOrderNotionalOf = (marketId: MarketId): bigint =>
+  marketByPerpetualId(marketId)?.trading.minOrderNotional ?? MIN_ORDER_NOTIONAL;
+
 export const marketBySymbol = (symbol: string): Market | undefined =>
   MARKET_CATALOGUE.find((entry) => entry.symbol === symbol);

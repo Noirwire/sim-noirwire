@@ -8,6 +8,7 @@ import { MemoryVenue } from "../src/engine/memory-venue.js";
 import { SCALE, absBigInt, roundDownToStep, roundUpToStep } from "../src/engine/money.js";
 import type { MarketId, TraderState, Venue } from "../src/engine/types.js";
 import { MARKET_CATALOGUE, type Market } from "../src/markets/catalogue.js";
+import { MIN_ORDER_NOTIONAL } from "../src/markets/catalogue.js";
 import { DEFAULT_GLOBAL_SETTINGS, MAX_RESTING_ORDERS } from "../src/markets/quote-plan.js";
 import { dollars } from "./helpers.js";
 
@@ -238,7 +239,10 @@ export const buildHouse = async (options: HouseOptions = {}): Promise<House> => 
       const mark = info.markPrice!;
       const wanted = (dollars(notionalUsd) * SCALE) / mark;
       const size = roundDownToStep(wanted, info.lotSize);
-      const bound = side === "sell" ? info.tickSize : roundUpToStep(mark * 2n, info.tickSize);
+      const bound =
+        side === "sell"
+          ? roundDownToStep(mark / 2n, info.tickSize)
+          : roundUpToStep(mark * 2n, info.tickSize);
       await memory.placeOrder("taker", { market, side, type: "ioc", price: bound, size });
     },
   };
@@ -246,7 +250,7 @@ export const buildHouse = async (options: HouseOptions = {}): Promise<House> => 
   return state;
 };
 
-const MINIMUM_NOTIONAL = DEFAULT_GLOBAL_SETTINGS.minOrderNotional;
+const MINIMUM_NOTIONAL = MIN_ORDER_NOTIONAL;
 
 /**
  * What the venue holds against the four limits, worked out from the seat and the markets alone: the

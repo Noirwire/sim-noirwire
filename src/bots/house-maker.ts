@@ -6,6 +6,7 @@ import {
   divScale,
   maxBigInt,
   minBigInt,
+  mulDivScale,
   roundDownToStep,
   roundUpToStep,
 } from "../engine/money.js";
@@ -25,6 +26,7 @@ import { VenueNotReady } from "../engine/venue-not-ready.js";
 import { firstLine } from "../logging/first-line.js";
 import type { CurveState } from "../markets/curve-book.js";
 import type { CurveReason, RestingOrder } from "../markets/price-curve.js";
+import { minOrderNotionalOf } from "../markets/catalogue.js";
 import type { PlannedQuote } from "../markets/quote-plan-types.js";
 import { withinDeadline } from "../scheduling/deadline.js";
 import { makerTraderKey } from "./bot-traders.js";
@@ -282,6 +284,10 @@ export const ladderOrders = (shape: LadderShape, ladder: Ladder): NewOrder[] => 
     };
   };
 
+  const minimum = minOrderNotionalOf(shape.market);
+  const worthQuoting = (order: NewOrder): boolean =>
+    order.price !== undefined && mulDivScale(order.size, order.price) >= minimum;
+
   const orders: NewOrder[] = [];
   let bidReach = position > 0n ? position : 0n;
   let askReach = position < 0n ? -position : 0n;
@@ -297,7 +303,7 @@ export const ladderOrders = (shape: LadderShape, ladder: Ladder): NewOrder[] => 
       roundDownToStep(maxBigInt(bidRoom, 0n), shape.lotSize),
     );
     const bid = quote("buy", center - offset, bidSize);
-    if (bidSize > 0n && bid.price !== undefined && bid.price > 0n) {
+    if (bidSize > 0n && bid.price !== undefined && bid.price > 0n && worthQuoting(bid)) {
       orders.push(bid);
       bidReach += bidSize;
       bidRoom -= bidSize;
@@ -306,8 +312,9 @@ export const ladderOrders = (shape: LadderShape, ladder: Ladder): NewOrder[] => 
       fitUnderCap(positionCap, askReach, size),
       roundDownToStep(maxBigInt(askRoom, 0n), shape.lotSize),
     );
-    if (askSize > 0n) {
-      orders.push(quote("sell", center + offset, askSize));
+    const ask = quote("sell", center + offset, askSize);
+    if (askSize > 0n && worthQuoting(ask)) {
+      orders.push(ask);
       askReach += askSize;
       askRoom -= askSize;
     }

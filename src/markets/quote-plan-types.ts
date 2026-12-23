@@ -1,4 +1,5 @@
 import { SCALE } from "../engine/money.js";
+import { MIN_ORDER_NOTIONAL } from "./catalogue.js";
 import type { SessionState } from "./sessions.js";
 
 /** Every amount is in nUSD (6 decimals), every price in nUSD per unit, every size in units scaled by 10^6. */
@@ -11,6 +12,8 @@ export interface MarketSettings {
   levels: number;
   /** The most the maker holds in this market, as notional at the mark. */
   maxPosition: bigint;
+  /** The market's smallest order: a level worth less at its price is dropped. */
+  minOrderNotional: bigint;
 }
 
 export interface GlobalSettings {
@@ -27,7 +30,6 @@ export interface GlobalSettings {
   countWorstSideOnly?: boolean;
   /** A price older than this is not quoted into. */
   maxPriceAgeMs: number;
-  minOrderNotional: bigint;
   levelStepBps: number;
   /** The growing side sits this much further out, and shrinks, at a full position. */
   maxSkewBps: number;
@@ -45,6 +47,7 @@ export const DEFAULT_MARKET_SETTINGS: MarketSettings = {
   sizePerSide: 600n * SCALE,
   levels: 3,
   maxPosition: 1_000n * SCALE,
+  minOrderNotional: MIN_ORDER_NOTIONAL,
 };
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
@@ -52,7 +55,6 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   softZoneFraction: 0.5,
   maxTotalQuoted: 20_000n * SCALE,
   maxPriceAgeMs: 10_000,
-  minOrderNotional: SCALE,
   levelStepBps: 5,
   maxSkewBps: 20,
   skewSizeCutFraction: 0.8,
