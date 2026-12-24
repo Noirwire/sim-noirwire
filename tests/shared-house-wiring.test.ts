@@ -10,6 +10,7 @@ import { dollars, makerWiring } from "./helpers.js";
 
 const SOL = "NSOL-PERP";
 const NVDA = "NNVDA-PERP";
+const OPEN_MARKETS_MS = Date.parse("2026-12-16T15:00:00Z");
 const quiet = { onError: () => {}, onRecovered: () => {} };
 
 const configWith = (env: Record<string, string>) => ({
@@ -35,6 +36,7 @@ const equityOf = async (venue: MemoryVenue, trader: string): Promise<bigint> =>
 
 const runSeconds = async (venue: MemoryVenue, start: () => { stop(): void }[], seconds: number) => {
   vi.useFakeTimers();
+  vi.setSystemTime(OPEN_MARKETS_MS);
   vi.stubGlobal("fetch", () => Promise.reject(new Error("no network in this test")));
   try {
     const loops = start();
