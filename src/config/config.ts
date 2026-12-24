@@ -123,6 +123,17 @@ const envSchema = z.object({
    */
   HOUSE_MAKER_SHARED_BUDGET: boolFlag("0"),
   /**
+   * The house maker quotes all eleven markets of the exchange's shared-budget program layout from one
+   * budget (`bots/program-maker.ts`). Off, the maker runs as it always did. Needs the program client.
+   */
+  HOUSE_MAKER_PROGRAM_LAYOUT: boolFlag("0"),
+  /** What backs every market at once under that layout. */
+  HOUSE_MAKER_PROGRAM_BUDGET_NUSD: decimalAmount("600"),
+  /** The most all positions hold together under that layout, at the prices. */
+  HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD: decimalAmount("1200"),
+  /** The share of equity kept free above initial margin, in bps, with every quote filled the worst way. */
+  HOUSE_MAKER_PROGRAM_SAFETY_BPS: positiveInt(1_000),
+  /**
    * The house maker publishes the curve of its own resting orders: a `curve` message on the market's stream and
    * `GET /v1/curve`. Off, neither exists. Perpetual markets only.
    */

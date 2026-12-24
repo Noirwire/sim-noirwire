@@ -16,6 +16,7 @@ import { NoiseTaker } from "../bots/noise-taker.js";
 import { SeededRandom } from "../bots/rng.js";
 import { SharedHouse } from "../bots/shared-quoting.js";
 import { type Config, isMainnet } from "../config/config.js";
+import { assertProgramMakerConfig, programMakerConfigOf } from "../config/program-maker.js";
 import { systemClock } from "../engine/clock.js";
 import type { MarketConfig } from "../engine/markets.js";
 import type { TraderKey, Venue } from "../engine/types.js";
@@ -337,6 +338,12 @@ export const openBots = async (
   if (config.HOUSE_MAKER_SHARED_BUDGET && config.VENUE !== "memory") {
     throw new Error(
       "HOUSE_MAKER_SHARED_BUDGET=1 runs only on the in-memory venue: the rollup venue has no shared seat for the makers.",
+    );
+  }
+  if (config.HOUSE_MAKER_PROGRAM_LAYOUT) {
+    assertProgramMakerConfig(programMakerConfigOf(config));
+    throw new Error(
+      "HOUSE_MAKER_PROGRAM_LAYOUT=1 needs the program client for the shared-budget layout, which this build does not carry yet. Unset it to run the maker as before.",
     );
   }
   const house = config.HOUSE_MAKER_SHARED_BUDGET

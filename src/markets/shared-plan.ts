@@ -63,7 +63,7 @@ const standingTotal = (kept: readonly KeptOrders[]): number =>
   kept.reduce((sum, entry) => sum + entry.orders.length, 0);
 
 /** What the orders that stay claim beyond their market's position. */
-const reservedBy = (markets: readonly MarketInput[], kept: readonly KeptOrders[]): bigint =>
+export const reservedBy = (markets: readonly MarketInput[], kept: readonly KeptOrders[]): bigint =>
   kept.reduce((sum, entry) => {
     const market = markets.find((candidate) => candidate.marketId === entry.marketId);
     if (!market) return sum;
