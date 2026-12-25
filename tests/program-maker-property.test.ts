@@ -13,17 +13,12 @@ const notionals = (program: FakeProgram): bigint[] =>
 
 const sum = (values: readonly bigint[]): bigint => values.reduce((a, b) => a + b, 0n);
 
-const reducible = (program: FakeProgram, side: "buy" | "sell", marketId: number): bigint => {
-  const held = program.positionOf(marketId);
-  return side === "buy" ? (held < 0n ? -held : 0n) : held > 0n ? held : 0n;
-};
-
 describe("the maker against the program over random prices, sessions and fills", () => {
   it("holds margin, inventory limits and the freshness and session rules after every action", async () => {
     const seen = await runSeeds(1, 40);
     expect(seen.fills).toBeGreaterThan(500);
     expect(seen.peakTotal).toBeGreaterThan(300n * SCALE);
-    expect(seen.closedReducing).toBeGreaterThan(0);
+    expect(seen.closedPulled).toBeGreaterThan(0);
     expect(seen.halted).toBeGreaterThan(0);
   });
 });
@@ -31,14 +26,14 @@ describe("the maker against the program over random prices, sessions and fills",
 interface Coverage {
   fills: number;
   peakTotal: bigint;
-  closedReducing: number;
+  closedPulled: number;
   halted: number;
 }
 
 const runSeeds = async (first: number, last: number): Promise<Coverage> => {
   const config = testConfig({ maxWritesPerRound: 200 });
   const limits = config.markets.map((market) => market.maxPosition);
-  const seen: Coverage = { fills: 0, peakTotal: 0n, closedReducing: 0, halted: 0 };
+  const seen: Coverage = { fills: 0, peakTotal: 0n, closedPulled: 0, halted: 0 };
   for (let seed = first; seed <= last; seed += 1) {
     const random = seededRandom(seed * 104_729);
     const between = (low: number, high: number): number => low + random() * (high - low);
@@ -77,12 +72,13 @@ const runSeeds = async (first: number, last: number): Promise<Coverage> => {
       for (const order of program.orders.values()) {
         const market = program.markets.get(order.marketId)!;
         expect(market.fresh && program.allFresh(order.marketId)).toBe(true);
-        if (market.session === "closed") {
-          seen.closedReducing += 1;
-          expect(order.size).toBeLessThanOrEqual(reducible(program, order.side, order.marketId));
-        }
+        expect(market.session).toBe("open");
       }
-      expect(program.orders.size).toBeLessThanOrEqual(56);
+      for (const [id, market] of program.markets) {
+        const resting = [...program.orders.values()].filter((order) => order.marketId === id);
+        expect(resting.length).toBeLessThanOrEqual(market.maxOpenOrders);
+        if (market.session === "closed") seen.closedPulled += 1;
+      }
 
       const startNotionals = notionals(program);
       const startTotal = sum(startNotionals);

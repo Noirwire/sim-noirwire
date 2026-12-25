@@ -3,6 +3,7 @@ import type { TraderKey } from "../engine/types.js";
 import type { DepositTarget, KeyCheckpoint } from "./chain-types.js";
 import type { Session } from "./connections.js";
 import type { Generation } from "./generation.js";
+import type { SharedMakerCalls } from "./program-next-layout.js";
 import type { GateAccess, KeyReset, Program, ProgramTrader } from "./program.js";
 import type { RollupSettings } from "./settings.js";
 import { COLLATERAL_TOKEN, deployedToken } from "./tokens.js";
@@ -15,6 +16,8 @@ export interface BotSpec {
   tradesPerps: boolean;
   /** Holds its nUSD in the spot balance as well. */
   tradesSpot: boolean;
+  /** What the bot signs with where it is not the current layout's builders: the house seat's shared orders. */
+  calls?: SharedMakerCalls;
 }
 
 /** The longest a signed call can still land: the program takes an expiry 60 s ahead at most, and a margin. */
@@ -88,6 +91,7 @@ export class BotAccounts {
           this.letGo[address] ?? keyCheckpoints[address],
           life,
           keyReset,
+          bot.calls,
         )
         .finally(() => {
           // A retire may have cleared the map, and a new wake started another opening of this bot.

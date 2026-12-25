@@ -1,5 +1,14 @@
 import { join } from "node:path";
-import { liquidatorTraderKey, makerTraderKey, takerTraderKey } from "../bots/bot-traders.js";
+import { PublicKey } from "@solana/web3.js";
+import {
+  houseSeatTraderKey,
+  liquidatorTraderKey,
+  makerTraderKey,
+  takerTraderKey,
+} from "../bots/bot-traders.js";
+import { programMakerConfigOf } from "../config/program-maker.js";
+import { layoutProblems } from "../markets/program-layout-check.js";
+import { NextLayoutChain, SharedMakerCalls } from "../rollup/program-next-layout.js";
 import { type Config, isMainnet, questSettings, requiresKeyCheckpoint } from "../config/config.js";
 import { runsMaker, servesAccountDesk, servesMarketData } from "../config/role.js";
 import type { SnapshotData } from "../data/snapshot.js";
@@ -160,20 +169,23 @@ const questServiceFor = (
 };
 
 /**
- * One maker per market, then the takers and the liquidator when they run:
- * each a trader with a seat of its own. A bot's seed is its place in this
+ * One maker per market, or the one house seat on the shared-budget layout, then the takers and the
+ * liquidator when they run: each a trader with a seat of its own. A bot's seed is its place in this
  * list, so the makers keep theirs whichever of the others run.
  */
 const botRoles = (
   markets: readonly MarketConfig[],
   takerKeys: string[],
   liquidator: boolean,
+  houseSeatCalls?: SharedMakerCalls,
 ): BotRole[] => [
-  ...markets.map((market) => ({
-    key: makerTraderKey(market.id),
-    tradesPerps: market.kind === "perp",
-    tradesSpot: market.kind === "spot",
-  })),
+  ...(houseSeatCalls
+    ? [{ key: houseSeatTraderKey, tradesPerps: true, tradesSpot: false, calls: houseSeatCalls }]
+    : markets.map((market) => ({
+        key: makerTraderKey(market.id),
+        tradesPerps: market.kind === "perp",
+        tradesSpot: market.kind === "spot",
+      }))),
   ...takerKeys.map((key) => ({ key, tradesPerps: true, tradesSpot: true })),
   ...(liquidator ? [{ key: liquidatorTraderKey, tradesPerps: true, tradesSpot: false }] : []),
 ];
@@ -211,7 +223,13 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       ? Array.from({ length: config.NOISE_TAKER_COUNT }, (_, i) => takerTraderKey(i))
       : [];
   // A process that is not the maker has no bots at all: no seeds, no seats, nothing to open or fund.
-  const roles = makerHere ? botRoles(markets, takerKeys, config.LIQUIDATOR_ENABLED) : [];
+  const houseSeatCalls =
+    makerHere && config.HOUSE_MAKER_PROGRAM_LAYOUT
+      ? new SharedMakerCalls(new PublicKey(deployment.programId))
+      : undefined;
+  const roles = makerHere
+    ? botRoles(markets, takerKeys, config.LIQUIDATOR_ENABLED, houseSeatCalls)
+    : [];
   const settings = loadRollupSettings(config, deployment, roles.length, role);
   // On mainnet the private endpoints may carry a key: no log line or answer repeats one.
   if (mainnet) {
@@ -222,7 +240,7 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       settings.depositRpcUrl,
     ]);
   }
-  for (const [at, market] of makerHere ? markets.entries() : []) {
+  for (const [at, market] of makerHere && !houseSeatCalls ? markets.entries() : []) {
     onError(
       `the ${market.id} maker's seat owner is ${settings.botOwners[at]?.publicKey.toBase58()}; ` +
         "on a market with a maker list, the exchange admin lists it with set_seat_access",
@@ -345,7 +363,9 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       await venue.deposit(liquidatorTraderKey, "nUSD", config.LIQUIDATOR_STARTING_NUSD);
     }
     // Quotes a previous run left resting would fill unrecognised as a bot's.
-    for (const market of markets) await venue.cancelAll(makerTraderKey(market.id), market.id);
+    if (!houseSeatCalls) {
+      for (const market of markets) await venue.cancelAll(makerTraderKey(market.id), market.id);
+    }
     for (const { key } of roles) data.stats.recordTrader(key);
   };
 
@@ -448,6 +468,28 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
     botSizes,
     liquidationTargets: () => connected().nextLiquidationTargets(config.LIQUIDATOR_SEATS_PER_TICK),
     afterMakersOpen: makerHere ? openTheOtherBots : async () => {},
+    houseProgram: houseSeatCalls
+      ? async () => {
+          const trader = await connected().programTrader(houseSeatTraderKey);
+          const chain = new NextLayoutChain(
+            {
+              trader,
+              programId: new PublicKey(settings.deployment.programId),
+              marketIds: programMakerConfigOf(config).markets.map(({ marketId }) => marketId),
+              decimalsOfToken: (index) => {
+                const token = settings.deployment.tokens.find((entry) => entry.index === index);
+                if (!token) throw new Error(`the deployment does not list token ${index}`);
+                return token.decimals;
+              },
+            },
+            houseSeatCalls,
+          );
+          return {
+            chain,
+            problems: async () => layoutProblems((await chain.facts()).facts),
+          };
+        }
+      : undefined,
     needsFundingUpdater: false,
     snapshotExtras: () => ({
       tapeCursors: rollup?.tapeCursors() ?? snapshot?.tapeCursors ?? {},

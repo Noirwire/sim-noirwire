@@ -1,4 +1,5 @@
 import { SCALE, absBigInt, maxBigInt, minBigInt } from "../src/engine/money.js";
+import { MIN_ORDER_NOTIONAL } from "../src/markets/catalogue.js";
 import type {
   PlaceResult,
   ProgramAccountView,
@@ -11,15 +12,19 @@ import type {
 import type { SessionState } from "../src/markets/sessions.js";
 
 const BPS = 10_000n;
-const MAX_ORDERS = 56;
 
 interface FakeMarket {
   price: bigint;
   fresh: boolean;
   session: SessionState;
+  sinceOpenMs: number | null;
+  refusedBecause: string | null;
   tickSize: bigint;
   lotSize: bigint;
+  minSize: bigint;
   maxOrderNotional: bigint;
+  minOrderNotional: bigint;
+  maxOpenOrders: number;
 }
 
 interface FakePosition {
@@ -34,13 +39,24 @@ export interface FakeCall {
 
 export const INITIAL_MARGIN_BPS = 2_000;
 export const MAINTENANCE_MARGIN_BPS = 1_000;
+export const MAX_OPEN_ORDERS = 32;
 
 /**
- * The program as the maker sees it, in memory. A shared order is accepted without a margin check;
- * a fill is clipped so that after it the account still meets initial margin on all its positions,
- * unless the fill only cuts a position. A fill clipped to zero removes the order. Nothing fills
- * at all unless the price of the order's market and of every market held is fresh, and in a
- * closed session only the part of a fill that cuts a position goes through.
+ * The program as the maker sees it, in memory, with the program's rules for a shared order:
+ *
+ * - Placement is refused in a session that is not open, above the show cap (exactly: price times
+ *   size against the cap, nothing rounded), off the tick or the lot or under the least size or
+ *   the least notional,
+ *   while the order's own market has no fresh price, at the market's own open order limit, and
+ *   when a fill of one lot at the order's price would leave the account short of initial margin.
+ * - A fill is the largest size up to what the taker wants after which the account still meets
+ *   initial margin on all its positions, a fill that cuts a position included. What is allowed is
+ *   one range of sizes, so a small fill can be refused where a larger one that reaches flat is not.
+ * - Any fill ends the order: what is left is cancelled. A fill clipped to nothing removes it.
+ * - Nothing fills while the price of the order's market or of any market held is not fresh, and
+ *   the order is removed.
+ * - In a session that is not open a fill only cuts the position, and an order that cannot cut it
+ *   is passed over and stays.
  */
 export class FakeProgram implements ProgramAdapter {
   readonly markets = new Map<number, FakeMarket>();
@@ -64,9 +80,14 @@ export class FakeProgram implements ProgramAdapter {
         price,
         fresh: true,
         session: "open",
+        sinceOpenMs: null,
+        refusedBecause: null,
         tickSize: 10_000n,
         lotSize: 100n,
+        minSize: 100n,
         maxOrderNotional: 200n * SCALE,
+        minOrderNotional: MIN_ORDER_NOTIONAL,
+        maxOpenOrders: MAX_OPEN_ORDERS,
       });
     });
   }
@@ -105,9 +126,14 @@ export class FakeProgram implements ProgramAdapter {
           priceAgeMs: market.fresh ? 100 : 60_000,
           fresh: market.fresh,
           session: market.session,
+          refusedBecause: market.refusedBecause,
+          sinceOpenMs: market.sinceOpenMs,
           tickSize: market.tickSize,
           lotSize: market.lotSize,
+          minSize: market.minSize,
           maxOrderNotional: market.maxOrderNotional,
+          minOrderNotional: market.minOrderNotional,
+          maxOpenOrders: market.maxOpenOrders,
           initialMarginBps: INITIAL_MARGIN_BPS,
           maintenanceMarginBps: MAINTENANCE_MARGIN_BPS,
         })),
@@ -128,11 +154,13 @@ export class FakeProgram implements ProgramAdapter {
     this.calls.push({ kind: "place", marketId: request.marketId });
     this.throwIfFailing("place", request.marketId);
     const forced = this.refuseNext.findIndex((entry) => entry.marketId === request.marketId);
-    const reason =
-      forced >= 0 ? this.refuseNext.splice(forced, 1)[0]!.reason : this.refusalOf(request);
-    if (reason !== null) {
-      this.refusals.push({ marketId: request.marketId, reason });
-      return Promise.resolve({ accepted: false, reason });
+    const refusal =
+      forced >= 0
+        ? { reason: this.refuseNext.splice(forced, 1)[0]!.reason }
+        : this.refusalOf(request);
+    if (refusal !== null) {
+      this.refusals.push({ marketId: request.marketId, reason: refusal.reason });
+      return Promise.resolve({ accepted: false, ...refusal });
     }
     const orderId = `o${this.nextId++}`;
     this.orders.set(orderId, { orderId, ...request });
@@ -166,22 +194,34 @@ export class FakeProgram implements ProgramAdapter {
     const order = this.orders.get(orderId);
     if (!order) return 0n;
     const market = this.markets.get(order.marketId)!;
-    const requested = minBigInt(wanted ?? order.size, order.size);
-    const reducible = this.reducibleBy(order.marketId, order.side);
-    let allowed = this.allFresh(order.marketId) ? requested : 0n;
-    if (market.session === "closed") allowed = minBigInt(allowed, reducible);
-    const filled = allowed <= reducible ? allowed : this.clipped(order, reducible, allowed);
+    let most = minBigInt(wanted ?? order.size, order.size);
+    if (market.session !== "open") {
+      const room = this.reducibleBy(order.marketId, order.side);
+      if (room === 0n) return 0n;
+      most = minBigInt(most, room);
+    }
+    most -= most % market.lotSize;
+    if (most === 0n) return 0n;
+    const filled = this.allFresh(order.marketId) ? this.clipped(order, most) : 0n;
     if (filled > 0n) this.apply(order.marketId, order.side, filled, order.price);
-    const left = order.size - filled;
-    if (filled === 0n || left < market.lotSize) this.orders.delete(orderId);
-    else this.orders.set(orderId, { ...order, size: left });
+    this.orders.delete(orderId);
     return filled;
   }
 
-  private clipped(order: RestingOrder, reducible: bigint, allowed: bigint): bigint {
+  /**
+   * The largest size up to `most` after which initial margin holds. Equity moves in a straight
+   * line with the size and the margin is convex in it, so the sizes that hold are one range and the
+   * best of them is at one lot, at flat or at `most`.
+   */
+  private clipped(order: RestingOrder, most: bigint): bigint {
+    if (this.meetsInitialMargin(order, most)) return most;
     const lot = this.markets.get(order.marketId)!.lotSize;
-    let low = reducible - (reducible % lot);
-    let high = allowed - (allowed % lot);
+    const flat = this.reducibleBy(order.marketId, order.side);
+    const atFlat = minBigInt(maxBigInt(flat - (flat % lot), lot), most);
+    const start = [lot, atFlat].find((size) => this.meetsInitialMargin(order, size));
+    if (start === undefined) return 0n;
+    let low = start;
+    let high = most - lot;
     while (low < high) {
       const middle = low + ((high - low + lot) / (2n * lot)) * lot;
       if (this.meetsInitialMargin(order, middle)) low = middle;
@@ -190,7 +230,7 @@ export class FakeProgram implements ProgramAdapter {
     return low;
   }
 
-  private meetsInitialMargin(order: RestingOrder, size: bigint): boolean {
+  private meetsInitialMargin(order: SharedOrderRequest, size: bigint): boolean {
     const before = new Map([...this.positions].map(([id, position]) => [id, { ...position }]));
     const cash = this.cash;
     this.apply(order.marketId, order.side, size, order.price);
@@ -236,17 +276,31 @@ export class FakeProgram implements ProgramAdapter {
     return total;
   }
 
-  private refusalOf(request: SharedOrderRequest): RefusalReason | null {
+  private refusalOf(
+    request: SharedOrderRequest,
+  ): { reason: RefusalReason; detail?: string } | null {
     const market = this.markets.get(request.marketId);
-    if (!market) return "unknown-market";
-    if (!this.allFresh(request.marketId)) return "stale-price";
-    const reducing = request.size <= this.reducibleBy(request.marketId, request.side);
-    if (market.session === "closed" && !reducing) return "closed-session";
-    if ((request.size * request.price) / SCALE > market.maxOrderNotional) return "show-cap";
-    if (request.price % market.tickSize !== 0n || request.size % market.lotSize !== 0n) {
-      return "bad-grid";
+    if (!market) return { reason: "unknown-market" };
+    if (market.session !== "open") return { reason: "closed-session" };
+    if (market.refusedBecause !== null)
+      return { reason: "rejected", detail: market.refusedBecause };
+    if (request.size * request.price > market.maxOrderNotional * SCALE)
+      return { reason: "show-cap" };
+    const offGrid =
+      request.price % market.tickSize !== 0n ||
+      request.size % market.lotSize !== 0n ||
+      request.size < market.minSize ||
+      request.size * request.price < market.minOrderNotional * SCALE;
+    if (offGrid) return { reason: "bad-grid" };
+    if (!market.fresh) return { reason: "stale-price" };
+    const resting = [...this.orders.values()].filter(
+      (order) => order.marketId === request.marketId,
+    ).length;
+    if (resting >= market.maxOpenOrders) return { reason: "order-limit" };
+    if (!this.meetsInitialMargin(request, maxBigInt(market.minSize, market.lotSize))) {
+      return { reason: "rejected", detail: "InsufficientMargin" };
     }
-    return this.orders.size >= MAX_ORDERS ? "order-limit" : null;
+    return null;
   }
 
   private throwIfFailing(kind: FakeCall["kind"], marketId: number): void {

@@ -40,6 +40,7 @@ import { type Repeating, every } from "../scheduling/repeating.js";
 import { KeeperHeartbeat, type KeeperProblemSource } from "./keeper-heartbeat.js";
 import { NetworkKeeperHeartbeat, keeperSources } from "./keeper-network-heartbeat.js";
 import { REFERENCE_BASE_TOKEN, wireMarketReferences } from "./market-references.js";
+import { openProgramBots } from "./program-bots.js";
 import { TradingWatch } from "./trading-watch.js";
 import type { BotSizes, VenueWiring } from "./venue-wiring.js";
 
@@ -341,10 +342,9 @@ export const openBots = async (
     );
   }
   if (config.HOUSE_MAKER_PROGRAM_LAYOUT) {
-    assertProgramMakerConfig(programMakerConfigOf(config));
-    throw new Error(
-      "HOUSE_MAKER_PROGRAM_LAYOUT=1 needs the program client for the shared-budget layout, which this build does not carry yet. Unset it to run the maker as before.",
-    );
+    const programConfig = programMakerConfigOf(config);
+    assertProgramMakerConfig(programConfig);
+    return openProgramBots(config, wiring, problems, programConfig);
   }
   const house = config.HOUSE_MAKER_SHARED_BUDGET
     ? new SharedHouse({

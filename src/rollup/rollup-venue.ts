@@ -44,6 +44,7 @@ import {
   FIRST_TRADER_SEAT,
   type KeyReset,
   type Program,
+  type ProgramTrader,
   fillRoles,
   newOrderSecret,
   signedInSession,
@@ -406,6 +407,11 @@ export class RollupVenue implements Venue {
 
   async openTrader(trader: TraderKey): Promise<void> {
     await this.whileAwake(() => this.bots.trader(trader));
+  }
+
+  /** The bot's own trader, for the house seat that reads the program directly. */
+  programTrader(trader: TraderKey): Promise<ProgramTrader> {
+    return this.whileAwake(() => this.bots.trader(trader));
   }
 
   deposit(trader: TraderKey, token: string, amount: bigint): Promise<void> {

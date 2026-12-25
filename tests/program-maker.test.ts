@@ -1,20 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { ProgramMaker } from "../src/bots/program-maker.js";
+import { ProgramMaker, type ProgramMakerHooks } from "../src/bots/program-maker.js";
 import { freshProgram, testConfig, usd } from "./program-helpers.js";
 import type { FakeProgram } from "./program-fake.js";
 
-const setup = (overrides: Parameters<typeof testConfig>[0] = {}) => {
+const WATCH_MS = 10_000;
+
+/**
+ * A maker whose first round happens after the prices have been watched for the move window, as the
+ * quiet rounds before it would have left it. `watched: false` gives the maker a cold start.
+ */
+const setup = (
+  overrides: Parameters<typeof testConfig>[0] = {},
+  hooks: ProgramMakerHooks = {},
+  watched = true,
+) => {
   const program = freshProgram();
   const lines: string[] = [];
   const clock = { now: 1_000_000 };
   const config = testConfig({ maxWritesPerRound: 100, ...overrides });
-  const maker = new ProgramMaker(
+  const made = new ProgramMaker(
     program,
     config,
     (line) => lines.push(line),
     () => clock.now,
+    hooks,
   );
-  return { program, lines, clock, maker };
+  let primed = !watched;
+  const maker = {
+    withdraw: () => made.withdraw(),
+    round: async () => {
+      if (!primed) {
+        primed = true;
+        clock.now -= WATCH_MS;
+        await made.round();
+        clock.now += WATCH_MS;
+      }
+      return made.round();
+    },
+  };
+  return { program, lines, clock, maker, made };
 };
 
 const restingIn = (program: FakeProgram, marketId: number) =>
@@ -68,16 +92,15 @@ describe("keeping quotes current", () => {
 });
 
 describe("pulling quotes", () => {
-  it("takes the opening quotes off a market whose session closes, and keeps the ones that cut", async () => {
+  it("takes every quote off a market whose session closes, the ones that cut included", async () => {
     const { program, maker } = setup();
     program.positions.set(5, { size: usd(0.2), entry: usd(250) });
     await maker.round();
     expect(restingIn(program, 5).some((order) => order.side === "buy")).toBe(true);
+    expect(restingIn(program, 5).some((order) => order.side === "sell")).toBe(true);
     program.markets.get(5)!.session = "closed";
     await maker.round();
-    const left = restingIn(program, 5);
-    expect(left.length).toBeGreaterThan(0);
-    expect(left.every((order) => order.side === "sell")).toBe(true);
+    expect(restingIn(program, 5)).toHaveLength(0);
     expect(program.refusals).toHaveLength(0);
   });
 
@@ -99,6 +122,49 @@ describe("pulling quotes", () => {
     const report = await maker.round();
     expect(restingIn(program, 9)).toHaveLength(0);
     expect(report.writes).toBeLessThanOrEqual(7);
+  });
+});
+
+describe("a position handed to the seat between rounds", () => {
+  const bids = (program: FakeProgram, marketId: number) =>
+    restingIn(program, marketId).filter((order) => order.side === "buy");
+
+  it("is read on the next round and the market's ladder is planned around it", async () => {
+    const { program, maker } = setup();
+    await maker.round();
+    const before = bids(program, 2).reduce((total, order) => total + order.size, 0n);
+    expect(before).toBeGreaterThan(0n);
+    program.positions.set(2, { size: usd(0.1), entry: usd(3_000) });
+    program.calls.length = 0;
+    const report = await maker.round();
+    expect(report.refused).toHaveLength(0);
+    expect(program.calls[0]).toEqual({ kind: "cancelAll", marketId: 2 });
+    const after = bids(program, 2).reduce((total, order) => total + order.size, 0n);
+    expect(after).toBeLessThan(before);
+    const asks = restingIn(program, 2).filter((order) => order.side === "sell");
+    expect(asks.length).toBeGreaterThan(0);
+    expect(program.refusals).toHaveLength(0);
+    expect(program.equity()).toBeGreaterThanOrEqual(program.initialMargin());
+  });
+
+  it("takes every bid off a market where the handed position is already at its limit", async () => {
+    const { program, maker } = setup();
+    await maker.round();
+    program.positions.set(5, { size: usd(1.2), entry: usd(250) });
+    await maker.round();
+    expect(bids(program, 5)).toHaveLength(0);
+    expect(restingIn(program, 5).some((order) => order.side === "sell")).toBe(true);
+    expect(program.refusals).toHaveLength(0);
+  });
+
+  it("halts every quote when the handed position is on a market without a fresh price", async () => {
+    const { program, maker } = setup();
+    await maker.round();
+    program.positions.set(3, { size: usd(1), entry: usd(40) });
+    program.markets.get(3)!.fresh = false;
+    const report = await maker.round();
+    expect(report.halted).not.toBeNull();
+    expect(program.orders.size).toBe(0);
   });
 });
 
@@ -126,7 +192,7 @@ describe("a refusal", () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       program.refuseNext.push({ marketId: 2, reason: "rejected" });
       await maker.round();
-      clock.now += 200_000;
+      clock.now += 25_000;
     }
     expect(waitsIn(lines)).toEqual(["5", "10", "20"]);
   });
@@ -182,5 +248,116 @@ describe("transport failures", () => {
     const report = await maker.round();
     expect(report.refused).toEqual([{ marketId: 3, reason: "failed call" }]);
     expect(lines.find((entry) => entry.includes("HYPE"))).toContain("call to the program failed");
+  });
+});
+
+describe("a cold start", () => {
+  it("shows nothing until the prices have been watched for 10 s, and says so once", async () => {
+    const { program, maker, lines, clock } = setup({}, {}, false);
+    const first = await maker.round();
+    expect(first.placed).toBe(0);
+    clock.now += 4_000;
+    await maker.round();
+    expect(program.orders.size).toBe(0);
+    expect(lines.filter((line) => line.includes("watching the prices"))).toHaveLength(1);
+    clock.now += 6_000;
+    const quoting = await maker.round();
+    expect(quoting.placed).toBeGreaterThan(20);
+  });
+
+  it("takes off the orders a run before it left standing", async () => {
+    const { program, maker } = setup({}, {}, false);
+    const stale = await program.placeSharedPostOnly({
+      marketId: 0,
+      side: "buy",
+      price: usd(149),
+      size: usd(0.1),
+    });
+    expect(stale.accepted).toBe(true);
+    await maker.round();
+    expect(restingIn(program, 0)).toHaveLength(0);
+  });
+
+  it("watches a market again when its price comes back after more than a minute without one", async () => {
+    const { program, maker, clock } = setup();
+    program.markets.get(1)!.fresh = false;
+    await maker.round();
+    clock.now += 70_000;
+    program.markets.get(1)!.fresh = true;
+    await maker.round();
+    expect(restingIn(program, 1)).toHaveLength(0);
+    clock.now += 10_000;
+    await maker.round();
+    expect(restingIn(program, 1).length).toBeGreaterThan(0);
+  });
+});
+
+describe("the kill switch", () => {
+  const modeIs = (mode: "run" | "reduce" | "stopped") => async () => mode;
+
+  it.each(["reduce", "stopped"] as const)(
+    "takes every order off and places none while it is set to %s",
+    async (mode) => {
+      const hooks = { mode: modeIs("run") };
+      const { program, maker, lines } = setup({}, hooks);
+      await maker.round();
+      expect(program.orders.size).toBeGreaterThan(20);
+      hooks.mode = modeIs(mode);
+      const report = await maker.round();
+      expect(program.orders.size).toBe(0);
+      expect(report.placed).toBe(0);
+      expect(report.halted).toContain(mode);
+      expect(lines.some((line) => line.includes(`kill switch is set to ${mode}`))).toBe(true);
+    },
+  );
+
+  it("quotes again once it is back at run", async () => {
+    const hooks = { mode: modeIs("stopped") };
+    const { program, maker } = setup({}, hooks);
+    await maker.round();
+    expect(program.orders.size).toBe(0);
+    hooks.mode = modeIs("run");
+    await maker.round();
+    expect(program.orders.size).toBeGreaterThan(20);
+  });
+
+  it("holds the maker at the soft stop while its file cannot be read", async () => {
+    const hooks = {
+      mode: (): Promise<"run"> => Promise.reject(new Error("the maker control file is garbled")),
+    };
+    const { program, maker, lines } = setup({}, hooks);
+    await maker.round();
+    expect(program.orders.size).toBe(0);
+    expect(lines.some((line) => line.includes("kill switch cannot be read"))).toBe(true);
+  });
+});
+
+describe("the health ping", () => {
+  it("follows a round that quoted, and not one that was pulled or stopped", async () => {
+    let pings = 0;
+    const hooks = { afterGoodRound: () => (pings += 1), mode: async () => "run" as const };
+    const { program, maker } = setup({}, hooks);
+    await maker.round();
+    expect(pings).toBe(1);
+    hooks.mode = async () => "stopped" as never;
+    await maker.round();
+    expect(pings).toBe(1);
+    hooks.mode = async () => "run" as const;
+    program.refuseNext.push({ marketId: 2, reason: "rejected" });
+    program.markets.get(2)!.price = usd(3_010);
+    await maker.round();
+    expect(pings).toBe(1);
+  });
+});
+
+describe("shutting down", () => {
+  it("cancels every market's orders and names the markets it could not clear", async () => {
+    const { program, maker } = setup();
+    await maker.round();
+    program.failNext.push({ kind: "cancelAll", marketId: 4 });
+    const failed = await maker.withdraw();
+    expect(failed).toEqual([4]);
+    expect(restingIn(program, 4).length).toBeGreaterThan(0);
+    expect(program.orders.size).toBe(restingIn(program, 4).length);
   });
 });

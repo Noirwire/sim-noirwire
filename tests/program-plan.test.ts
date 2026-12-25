@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SCALE } from "../src/engine/money.js";
 import { planProgramQuotes } from "../src/markets/program-plan.js";
-import { MAX_RESTING_ORDERS } from "../src/markets/quote-plan.js";
 import {
   freshProgram,
   planOf,
@@ -14,7 +13,7 @@ import {
 const capacityLessSafety = (equity: bigint): bigint => (equity * 5n * 9n) / 10n;
 
 describe("the plan for all eleven markets from one budget", () => {
-  it("quotes both sides of every market, within the order limit", async () => {
+  it("quotes both sides of every market, with no limit on the orders of all markets together", async () => {
     const program = freshProgram();
     const plan = await planOf(program);
     expect(plan.halted).toBeNull();
@@ -22,7 +21,40 @@ describe("the plan for all eleven markets from one budget", () => {
       expect(sizeSum(plan, marketId, "buy")).toBeGreaterThan(0n);
       expect(sizeSum(plan, marketId, "sell")).toBeGreaterThan(0n);
     }
-    expect(plan.orders.length).toBeLessThanOrEqual(MAX_RESTING_ORDERS);
+    expect(plan.orders.length).toBe(66);
+  });
+
+  it("keeps each market within its own open order limit, the outermost levels dropped first", async () => {
+    const program = freshProgram();
+    program.markets.get(3)!.maxOpenOrders = 3;
+    const plan = await planOf(program);
+    const mine = plan.orders.filter((order) => order.marketId === 3);
+    expect(mine).toHaveLength(3);
+    const full = (await planOf(freshProgram())).orders.filter((order) => order.marketId === 3);
+    const inner = (side: "buy" | "sell") => full.find((order) => order.side === side)!.price;
+    expect(mine.some((order) => order.price === inner("buy"))).toBe(true);
+    expect(mine.some((order) => order.price === inner("sell"))).toBe(true);
+  });
+
+  it("shows no order under a market's least size, and none the program would refuse for it", async () => {
+    const program = freshProgram();
+    program.markets.get(0)!.minSize = 10n * SCALE;
+    const plan = await planOf(program);
+    expect(plan.orders.some((order) => order.marketId === 0)).toBe(false);
+    for (const order of plan.orders) {
+      expect(await program.placeSharedPostOnly(order)).toMatchObject({ accepted: true });
+    }
+  });
+
+  it("shows no order under a market's least notional", async () => {
+    const program = freshProgram();
+    program.markets.get(0)!.minOrderNotional = 40n * SCALE;
+    const plan = await planOf(program);
+    const mine = plan.orders.filter((order) => order.marketId === 0);
+    expect(mine.length).toBeGreaterThan(0);
+    for (const order of mine) {
+      expect(order.size * order.price).toBeGreaterThanOrEqual(40n * SCALE * SCALE);
+    }
   });
 
   it("holds the worst case of every market filling its worst way inside the total inventory limit", async () => {
@@ -107,15 +139,64 @@ describe("a closed session", () => {
     expect(plan.orders.some((order) => order.marketId === 5)).toBe(false);
   });
 
-  it("shows only a quote that cuts the position, never larger than it", async () => {
+  it("shows not even a quote that cuts the position, which the program refuses too", async () => {
     const program = freshProgram();
     program.markets.get(5)!.session = "closed";
     program.positions.set(5, { size: usd(0.2), entry: usd(250) });
     const plan = await planOf(program);
-    const mine = plan.orders.filter((order) => order.marketId === 5);
-    expect(mine.length).toBeGreaterThan(0);
-    expect(mine.every((order) => order.side === "sell")).toBe(true);
-    expect(sizeSum(plan, 5, "sell")).toBeLessThanOrEqual(usd(0.2));
+    expect(plan.orders.some((order) => order.marketId === 5)).toBe(false);
+    expect(plan.reasons.get(5)).toBe("closed-session");
+  });
+
+  it("shows nothing, and says why, where the program takes no new order for another reason", async () => {
+    const program = freshProgram();
+    program.markets.get(7)!.refusedBecause = "the market takes reduce-only orders alone";
+    const plan = await planOf(program);
+    expect(plan.orders.some((order) => order.marketId === 7)).toBe(false);
+    expect(plan.reasons.get(7)).toBe("the market takes reduce-only orders alone");
+    expect(plan.orders.some((order) => order.marketId === 6)).toBe(true);
+  });
+
+  it("shows nothing while the market is reopening", async () => {
+    const program = freshProgram();
+    program.markets.get(5)!.session = "reopening";
+    program.positions.set(5, { size: usd(0.2), entry: usd(250) });
+    const plan = await planOf(program);
+    expect(plan.orders.some((order) => order.marketId === 5)).toBe(false);
+    expect(plan.reasons.get(5)).toBe("reopening");
+  });
+
+  it("quotes wider just after the session opened, by less as the half hour passes", async () => {
+    const bestAsk = async (sinceOpenMs: number | null): Promise<bigint> => {
+      const program = freshProgram();
+      program.markets.get(5)!.sinceOpenMs = sinceOpenMs;
+      const plan = await planOf(program);
+      return plan.orders
+        .filter((order) => order.marketId === 5 && order.side === "sell")
+        .reduce((best, order) => (order.price < best ? order.price : best), 10n ** 18n);
+    };
+    const settled = await bestAsk(null);
+    const justOpened = await bestAsk(60_000);
+    const later = await bestAsk(20 * 60_000);
+    expect(justOpened).toBeGreaterThan(later);
+    expect(later).toBeGreaterThan(settled);
+    expect(await bestAsk(31 * 60_000)).toBe(settled);
+  });
+});
+
+describe("initial margin at placement", () => {
+  it("shows nothing the program would refuse because a one-lot fill would break initial margin", async () => {
+    const program = freshProgram();
+    program.positions.set(1, { size: usd(0.05), entry: usd(60_000) });
+    program.positions.set(2, { size: usd(0.02), entry: usd(3_000) });
+    program.markets.get(1)!.price = usd(59_400);
+    program.markets.get(1)!.maxOrderNotional = 100_000n * SCALE;
+    expect(program.equity()).toBeLessThan(program.initialMargin());
+    const plan = await planOf(program);
+    for (const order of plan.orders) {
+      expect(await program.placeSharedPostOnly(order)).toMatchObject({ accepted: true });
+    }
+    expect(program.refusals).toEqual([]);
   });
 });
 

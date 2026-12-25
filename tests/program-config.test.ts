@@ -31,12 +31,12 @@ describe("starting the bots with the switch on", () => {
   const env = { VENUE: "memory", NOISE_TAKERS_ENABLED: "0", LIQUIDATOR_ENABLED: "0" };
   const quiet = { onError: () => {}, onRecovered: () => {} };
 
-  it("says plainly that the program client is not in this build", async () => {
+  it("says plainly that the in-memory venue has no such layout", async () => {
     const memory = venue();
     const config = loadConfig({ ...env, HOUSE_MAKER_PROGRAM_LAYOUT: "1" });
     await expect(
       openBots(config, { ...makerWiring(memory, MARKETS[0]), botMarkets: [MARKETS[0]] }, quiet),
-    ).rejects.toThrow("needs the program client");
+    ).rejects.toThrow("runs only on the rollup venue");
   });
 
   it("lists what is wrong with the settings first", async () => {

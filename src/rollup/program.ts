@@ -1,7 +1,8 @@
 /**
- * The one module that imports the order book client package. Everything else
- * in this service sees the plain types of `chain-types.ts`, so a new client
- * release is an edit to this file and nothing else.
+ * One of the two modules that import the order book client package; the other
+ * is `program-next-layout.ts`. Everything else in this service sees the plain
+ * types of `chain-types.ts` and `program-chain.ts`, so a new client release is
+ * an edit to these two files and nothing else.
  */
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { type Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
@@ -609,6 +610,7 @@ export class Program {
     checkpoint?: KeyCheckpoint,
     life?: Generation,
     keyReset: KeyReset = "replace",
+    instructions?: Instructions,
   ): Promise<ProgramTrader | null> {
     const connection = await this.ownerConnection(rpcUrl, owner, life);
     const account = await connection.getAccountInfo(
@@ -629,7 +631,7 @@ export class Program {
         keys = first;
       }
     }
-    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life);
+    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life, instructions);
   }
 
   /** A connection signed in as `owner`: the one place a trader's own sign-in happens, so a test can stand in for it. */
@@ -687,8 +689,9 @@ export class Program {
     checkpoint?: KeyCheckpoint,
     life?: Generation,
     keyReset: KeyReset = "replace",
+    instructions?: Instructions,
   ): Promise<ProgramTrader> {
-    const existing = await this.ownTrader(rpcUrl, owner, checkpoint, life, keyReset);
+    const existing = await this.ownTrader(rpcUrl, owner, checkpoint, life, keyReset, instructions);
     if (existing) return existing;
     if (!gate) throw new SeatNotOpen(owner.publicKey.toBase58());
     await gate.use((connection) =>
@@ -699,14 +702,19 @@ export class Program {
         [owner],
       ),
     );
-    return this.newTrader(rpcUrl, owner, life);
+    return this.newTrader(rpcUrl, owner, life, instructions);
   }
 
   /** A trader just opened with `firstOrderKeys(owner)`, before it sent anything. */
-  async newTrader(rpcUrl: string, owner: Keypair, life?: Generation): Promise<ProgramTrader> {
+  async newTrader(
+    rpcUrl: string,
+    owner: Keypair,
+    life?: Generation,
+    instructions?: Instructions,
+  ): Promise<ProgramTrader> {
     const connection = await signedInConnection(rpcUrl, owner, life, true);
     const keys = OrderKeyManager.fresh(orderKeySeedOf(owner));
-    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life);
+    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life, instructions);
   }
 }
 
@@ -829,6 +837,8 @@ export class ProgramTrader {
     connection: Connection,
     /** The generation it was made for: once it ends the trader sends nothing and refuses every call. */
     private readonly life?: Generation,
+    /** The builders the client signs with, where they are not the current layout's. */
+    private readonly instructions?: Instructions,
   ) {
     this.client = this.clientOn(connection);
   }
@@ -840,8 +850,21 @@ export class ProgramTrader {
       this.owner.publicKey,
       this.keys,
       this.programId,
-      { socket: BOT_VIEW_SOCKETS },
+      { socket: BOT_VIEW_SOCKETS, instructions: this.instructions },
     );
+  }
+
+  /** The bytes of an account as the trader's own connection reads them, or null when there is none. */
+  account(address: PublicKey): Promise<Buffer | null> {
+    return this.run(
+      async (client) => (await client.reader.getAccountInfo(address))?.data ?? null,
+      false,
+    );
+  }
+
+  /** The rollup's own clock, in unix seconds. */
+  clockSeconds(): Promise<number> {
+    return this.run((client) => clockOf(client.reader), false);
   }
 
   /**

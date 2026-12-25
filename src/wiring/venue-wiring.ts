@@ -3,6 +3,7 @@ import type { SnapshotData } from "../data/snapshot.js";
 import type { StatsTracker } from "../data/stats.js";
 import type { TapeStore } from "../data/tape-store.js";
 import type { MarketConfig } from "../engine/markets.js";
+import type { ProgramChain } from "../markets/program-chain.js";
 import type { Fill, MarketId, TraderKey, Venue } from "../engine/types.js";
 import type { RollupRoutes } from "../http/context.js";
 import type { Hub } from "../http/hub.js";
@@ -20,6 +21,13 @@ export interface BotSizes {
   takerMax: bigint;
   lotSize: bigint;
   takerStartingBase: bigint;
+}
+
+/** The house seat on the exchange's shared-budget layout, as the program maker reads and calls it. */
+export interface HouseProgram {
+  chain: ProgramChain;
+  /** What the admin has still to do before the maker can quote, each as a plain sentence. Empty when it can run. */
+  problems(): Promise<string[]>;
 }
 
 /** What differs between the two venues when the service is put together. */
@@ -43,6 +51,8 @@ export interface VenueWiring {
   liquidationTargets(): TraderKey[];
   /** Runs once every maker is open and funded, before the first bot tick. */
   afterMakersOpen(): Promise<void>;
+  /** Opens the house seat for the shared-budget layout. Absent where the venue has no such layout. */
+  houseProgram?(): Promise<HouseProgram>;
   /**
    * Takes a price from the price source. Absent when the venue's marks are
    * not this service's to set: no price source runs then.

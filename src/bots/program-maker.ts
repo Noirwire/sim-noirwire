@@ -7,9 +7,10 @@ import type {
   RefusalReason,
   RestingOrder,
 } from "../markets/program-adapter.js";
-import { type DesiredOrder, planProgramQuotes } from "../markets/program-plan.js";
+import { type DesiredOrder, type ProgramPlan, planProgramQuotes } from "../markets/program-plan.js";
 import type { KeptOrders } from "../markets/shared-plan.js";
 import { backoffDelayMs } from "../scheduling/backoff.js";
+import type { ControlMode } from "./maker-control.js";
 import { MAKER_LIMITS } from "./maker-limits.js";
 import { PriceHistory } from "./maker-safety.js";
 
@@ -17,7 +18,8 @@ const BPS = 10_000n;
 
 const REFUSAL_TEXT: Record<RefusalReason | "failed call", string> = {
   "stale-price": "its price, or the price of a market the maker holds, is not fresh",
-  "closed-session": "its session is closed and the order would open a position",
+  "closed-session":
+    "its session is closed, or the market takes no new order, and a shared order is always new",
   "show-cap": "the order is above the market's show cap",
   "bad-grid": "the price or size is off the market's tick or lot",
   "order-limit": "the maker has the most orders the program allows",
@@ -71,6 +73,16 @@ export const sameLadder = (
     );
   });
 
+export interface ProgramMakerHooks {
+  /** What an operator asked of the maker through the kill switch. A throw holds the maker at the soft stop. */
+  mode?: () => Promise<ControlMode>;
+  /** Called after a round that made no failed call, for the health ping. */
+  afterGoodRound?: () => void;
+}
+
+const WATCH_KEY = -2;
+const SWITCH_KEY = -3;
+
 /**
  * Keeps the house maker's quotes on the program current. Each round reads the markets and the
  * account once, plans every market from one budget, and touches only the markets whose resting
@@ -78,7 +90,9 @@ export const sameLadder = (
  * moving too fast) are cancelled first, then the changed ladders are replaced, market by market,
  * within `maxWritesPerRound` calls. A market the program refuses an order in is left alone for a
  * growing wait, with one log line saying why. A cancel that fails leaves its orders on the book,
- * and the plan is made again around them before anything is placed.
+ * and the plan is made again around them before anything is placed. A market shows nothing until
+ * its price has been watched for the length of the move window, and nothing at all while the kill
+ * switch is set: a shared order cannot reduce, so a soft stop and a hard stop both pull every quote.
  */
 export class ProgramMaker {
   private readonly histories = new Map<number, PriceHistory>();
@@ -90,17 +104,51 @@ export class ProgramMaker {
     private readonly config: ProgramMakerConfig,
     private readonly write: (line: string) => void = () => {},
     private readonly now: () => number = () => Date.now(),
+    private readonly hooks: ProgramMakerHooks = {},
   ) {}
+
+  /** Takes every resting order off every market, as at shutdown. Returns the markets that could not be cleared. */
+  async withdraw(): Promise<number[]> {
+    const failed: number[] = [];
+    for (const { marketId } of this.config.markets) {
+      try {
+        await this.adapter.cancelAll(marketId);
+      } catch {
+        failed.push(marketId);
+      }
+    }
+    return failed;
+  }
+
+  private async switchMode(): Promise<ControlMode> {
+    if (!this.hooks.mode) return "run";
+    try {
+      const mode = await this.hooks.mode();
+      this.say(SWITCH_KEY, null);
+      return mode;
+    } catch (error) {
+      this.say(
+        SWITCH_KEY,
+        `the kill switch cannot be read (${firstLine(error)}), held at the soft stop`,
+      );
+      return "reduce";
+    }
+  }
 
   async round(): Promise<RoundReport> {
     const now = this.now();
-    const [markets, account] = await Promise.all([
+    const [markets, account, mode] = await Promise.all([
       this.adapter.readMarkets(),
       this.adapter.readAccount(),
+      this.switchMode(),
     ]);
     const { volatilityBps, pulled } = this.watch(markets, now);
     const planInput = { config: this.config, markets, account, volatilityBps, pulled };
-    const plan = planProgramQuotes(planInput);
+    const planFor = (kept?: readonly KeptOrders[]): ProgramPlan =>
+      mode === "run"
+        ? planProgramQuotes({ ...planInput, kept })
+        : { orders: [], reasons: new Map(), halted: `the kill switch is set to ${mode}` };
+    const plan = planFor();
     const report: RoundReport = {
       writes: 0,
       placed: 0,
@@ -154,12 +202,11 @@ export class ProgramMaker {
         orders: standingOf(id).map((order) => ({ side: order.side, size: order.size })),
       }));
     const mustReplan = remaining.some((entry) => changed.includes(entry.marketId));
-    const orders = mustReplan
-      ? planProgramQuotes({ ...planInput, kept: remaining }).orders
-      : plan.orders;
+    const orders = mustReplan ? planFor(remaining).orders : plan.orders;
     for (const id of placing) {
       await this.place(report, id, wantedOf(orders, id), now);
     }
+    if (plan.orders.length > 0 && report.refused.length === 0) this.hooks.afterGoodRound?.();
     return report;
   }
 
@@ -227,16 +274,21 @@ export class ProgramMaker {
   ): { volatilityBps: Map<number, number>; pulled: Set<number> } {
     const volatilityBps = new Map<number, number>();
     const pulled = new Set<number>();
+    let watching = false;
     for (const view of markets) {
       if (!view.fresh || view.price === null || view.price <= 0n) continue;
       const history = this.histories.get(view.marketId) ?? new PriceHistory();
       this.histories.set(view.marketId, history);
       history.record(now, view.price);
       volatilityBps.set(view.marketId, history.rangeBps(MAKER_LIMITS.volatilityWindowMs, now));
-      if (history.rangeBps(MAKER_LIMITS.moveWindowMs, now) > MAKER_LIMITS.moveBps) {
+      if (history.oldestAgeMs(now) < MAKER_LIMITS.moveWindowMs) {
+        pulled.add(view.marketId);
+        watching = true;
+      } else if (history.rangeBps(MAKER_LIMITS.moveWindowMs, now) > MAKER_LIMITS.moveBps) {
         pulled.add(view.marketId);
       }
     }
+    this.say(WATCH_KEY, watching ? "watching the prices for 10 s before it quotes" : null);
     return { volatilityBps, pulled };
   }
 }

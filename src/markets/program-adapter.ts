@@ -12,13 +12,26 @@ export interface ProgramMarketView {
   price: bigint | null;
   /** How old that price is, or null where it has no age. */
   priceAgeMs: number | null;
-  /** The program's own verdict: false means quotes here are refused or filled at zero. */
+  /** The program's own verdict: false means quotes here are refused, and fill at zero. */
   fresh: boolean;
   session: SessionState;
+  /**
+   * Set while the program takes no new order here for a reason other than the session: the market
+   * or the exchange is paused or reduce-only, or the quote guard has tripped. The text says which.
+   */
+  refusedBecause: string | null;
+  /** How long ago the session last opened, or null where it never changed. */
+  sinceOpenMs: number | null;
   tickSize: bigint;
   lotSize: bigint;
-  /** The most notional one order may show. */
+  /** The least size of one order, and the size the program margin-checks a new order with. */
+  minSize: bigint;
+  /** The most notional one order may show: price times size, nothing rounded. */
   maxOrderNotional: bigint;
+  /** The least notional one order may show. */
+  minOrderNotional: bigint;
+  /** The most orders the seat may have resting in this market. */
+  maxOpenOrders: number;
   initialMarginBps: number;
   maintenanceMarginBps: number;
 }

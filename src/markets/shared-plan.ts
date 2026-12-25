@@ -36,6 +36,8 @@ export interface SharedPlanInput {
   kept: readonly KeptOrders[];
   /** Orders on the seat in markets outside `markets`: they use up the order limit and nothing else. */
   otherOrders: number;
+  /** The most orders resting across all markets: `MAX_RESTING_ORDERS` unless set. */
+  orderLimit?: number;
 }
 
 const unitsIn = (quotes: readonly { side: string; size: bigint }[], side: string): bigint =>
@@ -159,7 +161,8 @@ export const planShared = (
     maxTotalQuoted: headroom < settings.maxTotalQuoted ? headroom : settings.maxTotalQuoted,
     countWorstSideOnly: true,
   };
-  const orderRoom = MAX_RESTING_ORDERS - standingTotal(kept) - input.otherOrders;
+  const orderLimit = input.orderLimit ?? MAX_RESTING_ORDERS;
+  const orderRoom = orderLimit - standingTotal(kept) - input.otherOrders;
   const plans = planQuotes(reserving, markets, capped, orderRoom);
   return trimToLimit(
     markets,
