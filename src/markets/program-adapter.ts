@@ -36,7 +36,7 @@ export interface ProgramMarketView {
   maintenanceMarginBps: number;
 }
 
-export interface ProgramPosition {
+interface ProgramPosition {
   marketId: number;
   /** Signed: positive long, negative short. */
   size: bigint;

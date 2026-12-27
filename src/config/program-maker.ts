@@ -4,7 +4,7 @@ import { MARKET_CATALOGUE } from "../markets/catalogue.js";
 import type { Backoff } from "../scheduling/backoff.js";
 
 /** What the house maker may do in one market of the shared-budget layout. Amounts are nUSD notional. */
-export interface ProgramMarketLimits {
+interface ProgramMarketLimits {
   marketId: number;
   symbol: string;
   baseHalfSpreadBps: number;
@@ -33,7 +33,7 @@ export interface ProgramMakerConfig {
   markets: ProgramMarketLimits[];
 }
 
-export interface ProgramMakerSwitches {
+interface ProgramMakerSwitches {
   HOUSE_MAKER_PROGRAM_LAYOUT: boolean;
   HOUSE_MAKER_PROGRAM_BUDGET_NUSD: bigint;
   HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD: bigint;

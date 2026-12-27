@@ -2,6 +2,7 @@ import type { ProgramMakerConfig } from "../config/program-maker.js";
 import { absBigInt } from "../engine/money.js";
 import { firstLine } from "../logging/first-line.js";
 import type {
+  ProgramAccountView,
   ProgramAdapter,
   ProgramMarketView,
   RefusalReason,
@@ -52,7 +53,7 @@ const bySideAndPrice = (side: "buy" | "sell") => (a: { price: bigint }, b: { pri
  * side, each within the price threshold and no larger than planned by more than that threshold
  * (the plan shrinks a ladder in units as the price rises) nor much smaller.
  */
-export const sameLadder = (
+const sameLadder = (
   standing: readonly RestingOrder[],
   desired: readonly DesiredOrder[],
   config: Pick<ProgramMakerConfig, "requoteThresholdBps" | "sizeToleranceBps">,
@@ -83,6 +84,11 @@ export interface ProgramMakerHooks {
   lossStop?: Pick<LossStopLatch, "tripped" | "trip" | "where">;
 }
 
+const inMarket = <T extends { marketId: number }>(orders: readonly T[], marketId: number): T[] =>
+  orders.filter((order) => order.marketId === marketId);
+
+/** Keys of the notes that are not about one market, so that each is said once for as long as it holds. */
+const HALT_KEY = -1;
 const WATCH_KEY = -2;
 const SWITCH_KEY = -3;
 const LOSS_STOP_KEY = -4;
@@ -213,26 +219,57 @@ export class ProgramMaker {
       deferred: [],
       halted: plan.halted,
     };
-    this.say(-1, plan.halted);
-    const standingOf = (marketId: number): RestingOrder[] =>
-      account.orders.filter((order) => order.marketId === marketId);
-    const wantedOf = (orders: readonly DesiredOrder[], marketId: number): DesiredOrder[] =>
-      orders.filter((order) => order.marketId === marketId);
+    this.say(HALT_KEY, plan.halted);
     const ids = this.config.markets.map((market) => market.marketId);
     const changed = ids.filter(
-      (id) => !sameLadder(standingOf(id), wantedOf(plan.orders, id), this.config),
+      (id) => !sameLadder(inMarket(account.orders, id), inMarket(plan.orders, id), this.config),
     );
-    const isPull = (id: number): boolean => wantedOf(plan.orders, id).length === 0;
+    const { cleared, placing } = await this.clearChangedLadders(
+      report,
+      plan,
+      account,
+      changed,
+      now,
+    );
+    const remaining: KeptOrders[] = ids
+      .filter((id) => inMarket(account.orders, id).length > 0 && !cleared.has(id))
+      .map((id) => ({
+        marketId: id,
+        orders: inMarket(account.orders, id).map((order) => ({
+          side: order.side,
+          size: order.size,
+        })),
+      }));
+    const mustReplan = remaining.some((entry) => changed.includes(entry.marketId));
+    const orders = mustReplan ? planFor(remaining).orders : plan.orders;
+    for (const id of placing) {
+      await this.place(report, id, inMarket(orders, id), now);
+    }
+    if (plan.orders.length > 0 && report.refused.length === 0) this.hooks.afterGoodRound?.();
+    return report;
+  }
+
+  /**
+   * Takes the standing orders off every market whose ladder is no longer the plan, the markets to
+   * pull first, within the round's call budget. Returns the markets cleared and the ones to place in.
+   */
+  private async clearChangedLadders(
+    report: RoundReport,
+    plan: ProgramPlan,
+    account: ProgramAccountView,
+    changed: readonly number[],
+    now: number,
+  ): Promise<{ cleared: Set<number>; placing: number[] }> {
+    const isPull = (id: number): boolean => inMarket(plan.orders, id).length === 0;
     const waiting = (id: number): boolean => (this.backing.get(id)?.until ?? 0) > now;
     const cleared = new Set<number>();
-    const stuck = new Set<number>();
     const placing: number[] = [];
     const ordered = [...changed.filter(isPull), ...changed.filter((id) => !isPull(id))];
     for (const id of ordered) {
       this.say(id, plan.reasons.get(id) ?? null);
-      const standing = standingOf(id);
+      const standing = inMarket(account.orders, id);
       const cost =
-        (standing.length > 0 ? 1 : 0) + (isPull(id) ? 0 : wantedOf(plan.orders, id).length);
+        (standing.length > 0 ? 1 : 0) + (isPull(id) ? 0 : inMarket(plan.orders, id).length);
       if ((!isPull(id) && waiting(id)) || report.writes + cost > this.config.maxWritesPerRound) {
         report.deferred.push(id);
         continue;
@@ -244,26 +281,13 @@ export class ProgramMaker {
           report.cancelled += standing.length;
           cleared.add(id);
         } catch (error) {
-          stuck.add(id);
           this.refuse(report, id, "failed call", `cancel failed: ${firstLine(error)}`, now);
           continue;
         }
       }
       if (!isPull(id)) placing.push(id);
     }
-    const remaining: KeptOrders[] = ids
-      .filter((id) => standingOf(id).length > 0 && !cleared.has(id))
-      .map((id) => ({
-        marketId: id,
-        orders: standingOf(id).map((order) => ({ side: order.side, size: order.size })),
-      }));
-    const mustReplan = remaining.some((entry) => changed.includes(entry.marketId));
-    const orders = mustReplan ? planFor(remaining).orders : plan.orders;
-    for (const id of placing) {
-      await this.place(report, id, wantedOf(orders, id), now);
-    }
-    if (plan.orders.length > 0 && report.refused.length === 0) this.hooks.afterGoodRound?.();
-    return report;
+    return { cleared, placing };
   }
 
   private async place(

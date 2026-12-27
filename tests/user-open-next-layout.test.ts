@@ -25,30 +25,27 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
   };
 });
 
-import {
-  EXCHANGE_LAYOUT,
-  EXCHANGE_LAYOUT_NEXT,
-  Instructions,
-  InstructionsV4,
-  PROFIT_WAIT,
-  associatedTokenAddress,
-} from "@noirwire/orderbook";
+import { EXCHANGE_LAYOUT, EXCHANGE_LAYOUT_NEXT, PROFIT_WAIT } from "@noirwire/orderbook";
 import { prepareRequest } from "../scripts/fund-client.js";
 import { ManualClock } from "../src/engine/clock.js";
 import type { ChainExchange, ChainLayout } from "../src/rollup/chain-types.js";
 import { Session } from "../src/rollup/connections.js";
 import { FundDesk } from "../src/rollup/fund-desk.js";
 import { Program, firstOrderKeys } from "../src/rollup/program.js";
+import {
+  COLLATERAL,
+  PROGRAM_ID,
+  TOKEN,
+  ata,
+  current,
+  custody,
+  faucet,
+  next,
+  owner,
+} from "./next-layout-fixtures.js";
 
-const PROGRAM_ID = Keypair.generate().publicKey;
 const gate = Keypair.generate();
-const faucet = Keypair.generate();
-const owner = Keypair.generate();
-const TOKEN = { mint: Keypair.generate().publicKey.toBase58(), custodyNonce: "7" };
-const custody = { mint: new PublicKey(TOKEN.mint), custodyNonce: 7n };
 const AMOUNT = 5_000_000_000n;
-const current = new Instructions(PROGRAM_ID);
-const next = new InstructionsV4(PROGRAM_ID);
 
 const connection = {
   getAccountInfo: async () => ({ data: Buffer.alloc(8) }),
@@ -97,9 +94,6 @@ const expectSameInstructions = (
   });
   expect(built.map(shape)).toEqual(wanted.map(shape));
 };
-
-const ata = associatedTokenAddress(faucet.publicKey, custody.mint);
-const COLLATERAL = { collateral: true } as const;
 
 beforeEach(() => {
   chain.gates = 0;

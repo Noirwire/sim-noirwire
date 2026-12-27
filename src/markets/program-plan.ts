@@ -25,7 +25,7 @@ export interface DesiredOrder {
   size: bigint;
 }
 
-export interface ProgramPlanInput {
+interface ProgramPlanInput {
   config: ProgramMakerConfig;
   markets: readonly ProgramMarketView[];
   account: ProgramAccountView;

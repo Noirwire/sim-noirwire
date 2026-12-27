@@ -28,6 +28,7 @@ import {
   marketsWithExt,
   riskRowOf,
   viewOverflow,
+  type Exchange,
   type MarketParams,
   type OrderInput,
   type OrderKeyCall,
@@ -43,7 +44,7 @@ import {
   type ProgramChain,
 } from "../markets/program-chain.js";
 import { type LayoutFacts } from "../markets/program-layout-check.js";
-import { newOrderSecret, type ProgramTrader } from "./program.js";
+import { NO_ROOT_RECORD_ERROR, newOrderSecret, type ProgramTrader } from "./program.js";
 
 const MARKET_STATUS_OF: Record<number, ChainMarketReading["status"]> = {
   [MARKET_STATUS.active]: "active",
@@ -130,7 +131,7 @@ interface Rows {
   rows: Map<number, RiskRow>;
 }
 
-export interface NextLayoutOptions {
+interface NextLayoutOptions {
   trader: ProgramTrader;
   programId: PublicKey;
   /** The configured markets, by their ids on chain. */
@@ -156,10 +157,16 @@ export class NextLayoutChain implements ProgramChain {
     this.addresses = this.roots.addresses;
   }
 
+  private async exchange(): Promise<Exchange> {
+    const data = await this.options.trader.account(this.addresses.exchange);
+    if (!data) throw new Error("the exchange is not on this network");
+    return decodeExchange(data);
+  }
+
   private async rows(): Promise<Rows> {
     const { trader } = this.options;
     const rootData = await trader.account(this.roots.next.root4);
-    if (!rootData) throw new Error("the exchange has no root record: it is not on the next layout");
+    if (!rootData) throw new Error(NO_ROOT_RECORD_ERROR);
     const root = decodeRoot4(rootData);
     const riskPages = riskPagesOf(perpIdsOf(root));
     const pages = await Promise.all(
@@ -254,9 +261,7 @@ export class NextLayoutChain implements ProgramChain {
   /** What has to be true on the exchange for the maker to quote, read as plain facts. */
   async facts(): Promise<{ facts: LayoutFacts; showCap: bigint | null }> {
     const { trader, marketIds } = this.options;
-    const exchangeData = await trader.account(this.addresses.exchange);
-    if (!exchangeData) throw new Error("the exchange is not on this network");
-    const layoutIsNext = decodeExchange(exchangeData).layout === EXCHANGE_LAYOUT_NEXT;
+    const layoutIsNext = (await this.exchange()).layout === EXCHANGE_LAYOUT_NEXT;
     const owner = new PublicKey(trader.address);
     const viewData = await trader.account(this.addresses.view(owner));
     const view = viewData ? decodeView(viewData) : null;
@@ -292,13 +297,11 @@ export class NextLayoutChain implements ProgramChain {
 
   async read(): Promise<ChainReading> {
     const { trader, marketIds, decimalsOfToken } = this.options;
-    const [exchangeData, nowSeconds, rows] = await Promise.all([
-      trader.account(this.addresses.exchange),
+    const [exchange, nowSeconds, rows] = await Promise.all([
+      this.exchange(),
       trader.clockSeconds(),
       this.rows(),
     ]);
-    if (!exchangeData) throw new Error("the exchange is not on this network");
-    const exchange = decodeExchange(exchangeData);
     const seatState = await this.seat(marketIds, perpIdsOf(rows.root));
     if (seatState.seat === null) throw new Error("the house seat is not held");
     this.calls.seatedAt(seatState.seat);

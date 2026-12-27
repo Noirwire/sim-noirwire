@@ -365,6 +365,8 @@ export interface OpenAndFundRequest {
   layout: ChainLayout;
 }
 
+export const NO_ROOT_RECORD_ERROR = "the exchange has no root record: it is not on the next layout";
+
 /** A seat that signs with the shared-budget calls is on the next layout. */
 const layoutOf = (calls: SharedMakerCalls | undefined): ChainLayout => (calls ? "next" : "current");
 
@@ -405,7 +407,7 @@ export class Program {
   /** Whether the root record makes profit wait, so that a collateral deposit names the seat's principal. */
   private async profitWaits(connection: Connection): Promise<boolean> {
     const root = await connection.getAccountInfo(this.nextCalls.next.root4);
-    if (!root) throw new Error("the exchange has no root record: it is not on the next layout");
+    if (!root) throw new Error(NO_ROOT_RECORD_ERROR);
     return (decodeRoot4(root.data).gates & PROFIT_WAIT) !== 0;
   }
 
@@ -562,17 +564,12 @@ export class Program {
     const { faucet, token, owner, target, amount } = deposit;
     const custodyToken = custodyTokenOf(token);
     const from = associatedTokenAddress(faucet, custodyToken.mint);
-    if (target !== "collateral") {
-      const asset = { spot: target.spotToken };
-      return layout === "next"
-        ? this.nextCalls.deposit(faucet, from, custodyToken, owner, asset, amount)
-        : this.instructions.deposit(faucet, from, custodyToken, owner, asset, amount);
-    }
-    const asset = { collateral: true } as const;
+    const asset =
+      target === "collateral" ? { collateral: true as const } : { spot: target.spotToken };
     if (layout === "current") {
       return this.instructions.deposit(faucet, from, custodyToken, owner, asset, amount);
     }
-    const principal = await this.profitWaits(connection);
+    const principal = target === "collateral" && (await this.profitWaits(connection));
     return this.nextCalls.deposit(faucet, from, custodyToken, owner, asset, amount, principal);
   }
 

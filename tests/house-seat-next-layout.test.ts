@@ -43,21 +43,13 @@ vi.mock("../src/rollup/transactions.js", async (importOriginal) => {
   };
 });
 
-import {
-  EXCHANGE_LAYOUT,
-  EXCHANGE_LAYOUT_NEXT,
-  Instructions,
-  InstructionsV4,
-  PROFIT_WAIT,
-  associatedTokenAddress,
-} from "@noirwire/orderbook";
+import { EXCHANGE_LAYOUT, EXCHANGE_LAYOUT_NEXT, PROFIT_WAIT } from "@noirwire/orderbook";
 import { houseSeatTraderKey, makerTraderKey } from "../src/bots/bot-traders.js";
 import { SCALE } from "../src/engine/money.js";
 import { BotAccounts } from "../src/rollup/bot-accounts.js";
 import { Session } from "../src/rollup/connections.js";
 import { SharedMakerCalls } from "../src/rollup/program-next-layout.js";
 import {
-  type CustodyTokenRef,
   type GateAccess,
   Program,
   type ProgramTrader,
@@ -65,18 +57,19 @@ import {
 } from "../src/rollup/program.js";
 import { resetCandidates } from "../src/rollup/reset-order-keys.js";
 import type { RollupSettings } from "../src/rollup/settings.js";
+import {
+  COLLATERAL,
+  PROGRAM_ID,
+  TOKEN,
+  ata,
+  current,
+  custody,
+  faucet,
+  next,
+  owner,
+} from "./next-layout-fixtures.js";
 
-const PROGRAM_ID = Keypair.generate().publicKey;
-const owner = Keypair.generate();
 const gateKey = Keypair.generate();
-const faucet = Keypair.generate();
-const TOKEN: CustodyTokenRef = {
-  mint: Keypair.generate().publicKey.toBase58(),
-  custodyNonce: "7",
-};
-const custody = { mint: new PublicKey(TOKEN.mint), custodyNonce: 7n };
-const current = new Instructions(PROGRAM_ID);
-const next = new InstructionsV4(PROGRAM_ID);
 
 /** A program whose owner sign-in goes to a stand-in connection on which the seat exists or not. */
 class StandInProgram extends Program {
@@ -146,9 +139,6 @@ const fundWith = (program: Program, calls?: SharedMakerCalls) =>
     500n,
     calls,
   );
-
-const ata = associatedTokenAddress(faucet.publicKey, custody.mint);
-const COLLATERAL = { collateral: true } as const;
 
 beforeEach(() => {
   chain.viewKeys = strangerKeys();
