@@ -11,14 +11,11 @@ import type { BotProblems, OpenedBots } from "./bots.js";
 import type { VenueWiring } from "./venue-wiring.js";
 
 const OTHER_BOTS =
-  "NOISE_TAKERS_ENABLED, LIQUIDATOR_ENABLED, HEDGE_ENABLED and HOUSE_MAKER_RISK_RULES belong to the per-market makers, so set them to 0.";
+  "NOISE_TAKERS_ENABLED, LIQUIDATOR_ENABLED and HEDGE_ENABLED belong to the per-market makers, so set them to 0.";
 
 /** The settings that cannot run beside the program layout, or null when none of them is set. */
 const clashWithOtherBots = (config: Config): string | null =>
-  config.NOISE_TAKERS_ENABLED ||
-  config.LIQUIDATOR_ENABLED ||
-  config.HEDGE_ENABLED ||
-  config.HOUSE_MAKER_RISK_RULES
+  config.NOISE_TAKERS_ENABLED || config.LIQUIDATOR_ENABLED || config.HEDGE_ENABLED
     ? OTHER_BOTS
     : null;
 

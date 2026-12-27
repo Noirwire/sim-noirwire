@@ -1,6 +1,7 @@
 import { MAKER_LIMITS } from "../bots/maker-limits.js";
 import { SCALE } from "../engine/money.js";
 import type { Config } from "./config.js";
+import { programMakerConfigOf, programMakerProblems } from "./program-maker.js";
 import {
   type SimRole,
   holdsGateKey,
@@ -210,8 +211,31 @@ const withMakerDefaults = (config: Config, env: Env): Config => {
   return { ...config, ...chosen };
 };
 
+/**
+ * What guards the maker of the program layout, in place of the risk rules of the per-market makers:
+ * its budget and total limit are given, not defaulted, they and the safety margin are sane, and the
+ * data directory that holds the kill switch file is named.
+ */
+const programProtections = (config: Config, env: Env): string[] => [
+  ...["HOUSE_MAKER_PROGRAM_BUDGET_NUSD", "HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD"]
+    .filter((name) => !isSet(env, name))
+    .map(
+      (name) =>
+        `${name} is not set. On mainnet the program layout's money limits are given, never defaulted.`,
+    ),
+  ...(isSet(env, "DATA_DIR")
+    ? []
+    : [
+        "DATA_DIR is not set. The kill switch file lives there, so on mainnet name the directory the operator writes it to.",
+      ]),
+  ...programMakerProblems(programMakerConfigOf(config)),
+];
+
 /** The maker's settings against the risk rules' limits: a value outside them stops the start. */
-const makerLimits = (config: Config, env: Env): string[] => [
+const makerLimits = (config: Config, env: Env): string[] =>
+  config.HOUSE_MAKER_PROGRAM_LAYOUT ? programProtections(config, env) : riskRuleLimits(config, env);
+
+const riskRuleLimits = (config: Config, env: Env): string[] => [
   ...(env.HOUSE_MAKER_RISK_RULES === "0"
     ? [
         "HOUSE_MAKER_RISK_RULES=0 turns the maker's risk rules off, which never happens on mainnet. Remove it or set it to 1.",
@@ -250,7 +274,9 @@ const makerLimits = (config: Config, env: Env): string[] => [
  * every problem named at once, and the test machinery that has an on switch
  * is switched off. The maker's risk rules are always on, its settings are
  * kept inside their limits, and the ones left unset get small mainnet
- * values. Security: no message echoes a value, only the name of what is
+ * values. With the program layout on, that layout's own protections are
+ * required in their place (`programProtections`), and the risk rules, which
+ * belong to the per-market makers, are off. Security: no message echoes a value, only the name of what is
  * wrong.
  */
 export const mainnetConfig = (config: Config, env: Env): Config => {
@@ -274,6 +300,6 @@ export const mainnetConfig = (config: Config, env: Env): Config => {
     DEV_TRADING: false,
     NOISE_TAKERS_ENABLED: false,
     LIQUIDATOR_ENABLED: false,
-    HOUSE_MAKER_RISK_RULES: true,
+    HOUSE_MAKER_RISK_RULES: !sized.HOUSE_MAKER_PROGRAM_LAYOUT,
   };
 };

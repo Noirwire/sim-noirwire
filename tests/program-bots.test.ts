@@ -143,3 +143,22 @@ describe("the house maker on the program layout", () => {
     expect(venue.deposit).not.toHaveBeenCalledWith(houseSeatTraderKey, "nUSD", expect.anything());
   });
 });
+
+describe("the program layout with the per-market risk flag set", () => {
+  it("starts: that flag belongs to the maker that is not running", async () => {
+    const { wiring } = wiringWith(new StubChain());
+    const bots = await openBots(
+      loadConfig({ ...env, HOUSE_MAKER_RISK_RULES: "1", MAGICBLOCK_REFERENCE: "on" }),
+      wiring,
+      quiet,
+    );
+    expect(bots.start()).toHaveLength(1);
+  });
+
+  it("starts with the flag off and the MagicBlock reference on", async () => {
+    const { wiring } = wiringWith(new StubChain());
+    await expect(
+      openBots(loadConfig({ ...env, MAGICBLOCK_REFERENCE: "on" }), wiring, quiet),
+    ).resolves.toBeDefined();
+  });
+});

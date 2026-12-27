@@ -98,6 +98,7 @@ export class ProgramMaker {
   private readonly histories = new Map<number, PriceHistory>();
   private readonly backing = new Map<number, Backing>();
   private readonly noted = new Map<number, string>();
+  private stopped = false;
 
   constructor(
     private readonly adapter: ProgramAdapter,
@@ -135,6 +136,13 @@ export class ProgramMaker {
     }
   }
 
+  /** True from the first round the seat's equity is past the loss limit under its budget, and after. */
+  private lossStopped(equity: bigint): boolean {
+    const floor = (this.config.budget * (BPS - BigInt(MAKER_LIMITS.drawdownStopBps))) / BPS;
+    if (equity < floor) this.stopped = true;
+    return this.stopped;
+  }
+
   async round(): Promise<RoundReport> {
     const now = this.now();
     const [markets, account, mode] = await Promise.all([
@@ -144,10 +152,16 @@ export class ProgramMaker {
     ]);
     const { volatilityBps, pulled } = this.watch(markets, now);
     const planInput = { config: this.config, markets, account, volatilityBps, pulled };
+    const lossStopped = this.lossStopped(account.equity);
+    const pulledReason = lossStopped
+      ? `loss stop: equity fell more than ${MAKER_LIMITS.drawdownStopBps / 100}% under the budget; it stays pulled until the service restarts`
+      : mode === "run"
+        ? null
+        : `the kill switch is set to ${mode}`;
     const planFor = (kept?: readonly KeptOrders[]): ProgramPlan =>
-      mode === "run"
+      pulledReason === null
         ? planProgramQuotes({ ...planInput, kept })
-        : { orders: [], reasons: new Map(), halted: `the kill switch is set to ${mode}` };
+        : { orders: [], reasons: new Map(), halted: pulledReason };
     const plan = planFor();
     const report: RoundReport = {
       writes: 0,

@@ -121,7 +121,7 @@ start when a required one is missing or a key is not the one the deployment name
 | `BOT_TRADER_SEEDS`                                                                            | yes        | One 32-byte hex seed per bot trader, comma separated (10 with the defaults)                                                                                                                                                                                               |
 | `NOISE_TAKERS_ENABLED`, `LIQUIDATOR_ENABLED`                                                  | no         | `0` opens and starts none of them, leaving the house makers alone (both `1` by default)                                                                                                                                                                                   |
 | `SERVICE_LOCATION`                                                                            | no         | Where the service runs; labels the latency figure                                                                                                                                                                                                                         |
-| `HOUSE_MAKER_RISK_RULES`                                                                      | no         | `1` makes the house maker follow the risk rules (always on, mainnet; see below)                                                                                                                                                                                           |
+| `HOUSE_MAKER_RISK_RULES`                                                                      | no         | `1` makes the house maker follow the risk rules (always on, mainnet, except with the program layout; see below)                                                                                                                                                           |
 | `HOUSE_MAKER_SHARED_BUDGET`                                                                   | no         | `1` has the perpetual house makers quote from one seat and one margin budget, planned together each cycle (at most 56 orders; memory venue only, refused with `VENUE=rollup`). Off by default                                                                             |
 | `HOUSE_MAKER_PROGRAM_LAYOUT`                                                                  | no         | `1` quotes all eleven markets of the shared-budget layout from one house seat (rollup venue). Without the next layout and the seat's budget enabled by the admin it names the missing step and refuses to start. Off by default. See `.env.example`                       |
 | `IDLE_AFTER_MS`                                                                               | no         | How long the service keeps trading after the last request, with no socket (10 minutes)                                                                                                                                                                                    |
@@ -376,7 +376,14 @@ service restarted.
 #### The maker's risk rules
 
 On mainnet the house maker always follows its risk rules (`HOUSE_MAKER_RISK_RULES=1`, which
-elsewhere is off by default and on mainnet cannot be set to 0):
+elsewhere is off by default and on mainnet cannot be set to 0), unless `HOUSE_MAKER_PROGRAM_LAYOUT=1`
+is on. The program layout has its own protections and the risk rules, which belong to the
+per-market makers, are then off. On mainnet it needs `HOUSE_MAKER_PROGRAM_BUDGET_NUSD` and
+`HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD` given (never defaulted), a total limit the budget can
+carry at 5x with its safety margin, `HOUSE_MAKER_PROGRAM_SAFETY_BPS` between 500 and 5000, and
+`DATA_DIR` named, where the kill switch file lives. It pulls every quote once its equity falls
+more than 10% under the budget, and keeps them pulled until the service restarts. The rest of
+this section describes the per-market makers:
 
 - **Quotes expire.** Every resting order carries the program's own expiry, the requote
   interval plus 10 s, so a maker that dies leaves no quote standing for longer than that.

@@ -317,3 +317,65 @@ describe("any other NETWORK", () => {
     expect(config.FAUCET_SECRET_KEY).toBe("[1]");
   });
 });
+
+describe("NETWORK=mainnet with the program layout", () => {
+  const programEnv = (over: Record<string, string | undefined> = {}) =>
+    mainnetEnv({
+      HOUSE_MAKER_PROGRAM_LAYOUT: "1",
+      HOUSE_MAKER_PROGRAM_BUDGET_NUSD: "600",
+      HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD: "1200",
+      HOUSE_MAKER_PROGRAM_SAFETY_BPS: "1000",
+      DATA_DIR: "/var/lib/sim-noirwire",
+      ...over,
+    });
+
+  it("starts without the per-market risk rules, which belong to the other maker", () => {
+    const config = loadConfig(programEnv());
+
+    expect(config.HOUSE_MAKER_PROGRAM_LAYOUT).toBe(true);
+    expect(config.HOUSE_MAKER_RISK_RULES).toBe(false);
+  });
+
+  it("accepts HOUSE_MAKER_RISK_RULES=0 beside it", () => {
+    expect(problemsOf(programEnv({ HOUSE_MAKER_RISK_RULES: "0" }))).toEqual([]);
+  });
+
+  it("refuses without a budget or a total limit given", () => {
+    const problems = problemsOf(
+      programEnv({
+        HOUSE_MAKER_PROGRAM_BUDGET_NUSD: undefined,
+        HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD: undefined,
+      }),
+    );
+
+    expect(problems).toEqual([
+      expect.stringContaining("HOUSE_MAKER_PROGRAM_BUDGET_NUSD is not set"),
+      expect.stringContaining("HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD is not set"),
+    ]);
+  });
+
+  it("refuses a total limit above what the budget carries", () => {
+    expect(problemsOf(programEnv({ HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD: "5000" }))).toEqual([
+      expect.stringContaining("HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD is above"),
+    ]);
+  });
+
+  it("refuses an unsafe safety margin", () => {
+    expect(problemsOf(programEnv({ HOUSE_MAKER_PROGRAM_SAFETY_BPS: "100" }))).toEqual([
+      expect.stringContaining("HOUSE_MAKER_PROGRAM_SAFETY_BPS must be between"),
+    ]);
+  });
+
+  it("refuses without a data directory, where the kill switch file lives", () => {
+    expect(problemsOf(programEnv({ DATA_DIR: undefined }))).toEqual([
+      expect.stringContaining("DATA_DIR is not set"),
+    ]);
+  });
+
+  it("still refuses the other maker's rules being switched off when the layout is off", () => {
+    expect(problemsOf(mainnetEnv({ HOUSE_MAKER_RISK_RULES: "0" }))).toEqual([
+      expect.stringContaining("HOUSE_MAKER_RISK_RULES=0"),
+    ]);
+    expect(loadConfig(mainnetEnv()).HOUSE_MAKER_RISK_RULES).toBe(true);
+  });
+});

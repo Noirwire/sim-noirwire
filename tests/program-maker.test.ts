@@ -13,8 +13,9 @@ const setup = (
   overrides: Parameters<typeof testConfig>[0] = {},
   hooks: ProgramMakerHooks = {},
   watched = true,
+  collateral = 600,
 ) => {
-  const program = freshProgram();
+  const program = freshProgram(collateral);
   const lines: string[] = [];
   const clock = { now: 1_000_000 };
   const config = testConfig({ maxWritesPerRound: 100, ...overrides });
@@ -359,5 +360,23 @@ describe("shutting down", () => {
     expect(failed).toEqual([4]);
     expect(restingIn(program, 4).length).toBeGreaterThan(0);
     expect(program.orders.size).toBe(restingIn(program, 4).length);
+  });
+});
+
+describe("the loss stop", () => {
+  it("keeps quoting while the seat is within the loss limit of its budget", async () => {
+    const { program, maker } = setup({}, {}, true, 570);
+    const report = await maker.round();
+    expect(report.halted).toBeNull();
+    expect(program.orders.size).toBeGreaterThan(0);
+  });
+
+  it("pulls every quote and stays pulled once equity is past the limit under the budget", async () => {
+    const { program, maker, clock } = setup({}, {}, true, 520);
+    const report = await maker.round();
+    expect(report.halted).toContain("loss stop");
+    expect(program.orders.size).toBe(0);
+    clock.now += 60_000;
+    expect((await maker.round()).halted).toContain("loss stop");
   });
 });

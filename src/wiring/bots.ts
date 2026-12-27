@@ -325,6 +325,11 @@ export const openBots = async (
   const takers: NoiseTaker[] = [];
   const hedges: { market: string; controller: HedgeController }[] = [];
   const ledgers: { market: string; ledger: MakerLedger }[] = [];
+  if (config.HOUSE_MAKER_PROGRAM_LAYOUT) {
+    const programConfig = programMakerConfigOf(config);
+    assertProgramMakerConfig(programConfig);
+    return openProgramBots(config, wiring, problems, programConfig);
+  }
   const rules = config.HOUSE_MAKER_RISK_RULES;
   if (config.HEDGE_ENABLED && !rules) {
     throw new HedgeNotAvailable(
@@ -340,11 +345,6 @@ export const openBots = async (
     throw new Error(
       "HOUSE_MAKER_SHARED_BUDGET=1 runs only on the in-memory venue: the rollup venue has no shared seat for the makers.",
     );
-  }
-  if (config.HOUSE_MAKER_PROGRAM_LAYOUT) {
-    const programConfig = programMakerConfigOf(config);
-    assertProgramMakerConfig(programConfig);
-    return openProgramBots(config, wiring, problems, programConfig);
   }
   const house = config.HOUSE_MAKER_SHARED_BUDGET
     ? new SharedHouse({
