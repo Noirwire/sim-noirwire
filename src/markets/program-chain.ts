@@ -51,6 +51,7 @@ export interface ChainReading {
   quoteGuardOk: boolean;
   /** The most notional of one shared order, from the seat's budget. */
   showCap: bigint;
+  /** The markets the maker quotes, and any other the seat holds a position on, which the program values too. */
   markets: ChainMarketReading[];
   collateral: bigint;
   positions: ChainPositionReading[];

@@ -1,9 +1,11 @@
+import { PublicKey } from "@solana/web3.js";
 import { loadConfig } from "./config/config.js";
 import { SnapshotStore } from "./data/snapshot.js";
 import { enabledMarkets } from "./markets/enabled-markets.js";
 import { requireNetwork } from "./rollup/connections.js";
+import { SharedMakerCalls } from "./rollup/program-next-layout.js";
 import { Program } from "./rollup/program.js";
-import { type ResetCandidate, describeReset, resetOrderKeys } from "./rollup/reset-order-keys.js";
+import { describeReset, resetCandidates, resetOrderKeys } from "./rollup/reset-order-keys.js";
 import { deployedMarkets, loadDeployment, loadRollupSettings } from "./rollup/settings.js";
 
 const USAGE_EXIT = 2;
@@ -21,10 +23,10 @@ const main = async (): Promise<void> => {
   const deployment = loadDeployment(config);
   const markets = deployedMarkets(deployment, enabledMarkets(config));
   const settings = loadRollupSettings(config, deployment, markets.length, "maker");
-  const candidates: ResetCandidate[] = markets.map((market, at) => ({
-    market: market.id,
-    owner: settings.botOwners[at],
-  }));
+  const houseSeatCalls = config.HOUSE_MAKER_PROGRAM_LAYOUT
+    ? new SharedMakerCalls(new PublicKey(deployment.programId))
+    : undefined;
+  const candidates = resetCandidates(markets, settings.botOwners, houseSeatCalls !== undefined);
   const confirmed = confirmedOwners(process.argv.slice(2));
   if (confirmed.size === 0) {
     console.log(describeReset(candidates));
@@ -35,7 +37,8 @@ const main = async (): Promise<void> => {
   const program = new Program(deployment.programId);
   const store = new SnapshotStore(config.DATA_DIR);
   const outcomes = await resetOrderKeys(candidates, confirmed, {
-    reset: (owner) => program.resetOrderKeys(settings.rollupRpcUrl, owner),
+    reset: (owner) =>
+      program.resetOrderKeys(settings.rollupRpcUrl, owner, undefined, houseSeatCalls),
     saveCheckpoint: async (owner, checkpoint) => {
       const kept = await store.load();
       await store.save({

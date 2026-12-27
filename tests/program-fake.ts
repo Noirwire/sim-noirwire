@@ -92,6 +92,11 @@ export class FakeProgram implements ProgramAdapter {
     });
   }
 
+  /** Moves the seat's collateral by `amount`, as a deposit or a loss outside the maker's own fills would. */
+  credit(amount: bigint): void {
+    this.cash += amount;
+  }
+
   equity(): bigint {
     let total = this.cash;
     for (const [marketId, position] of this.positions) {

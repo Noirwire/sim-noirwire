@@ -32,6 +32,9 @@ export interface ChainMarket {
   oracleHealth: ChainOracleHealth;
 }
 
+/** Which layout the exchange's accounts are on: each refuses the other's calls to open, fund and re-key a seat. */
+export type ChainLayout = "current" | "next";
+
 /** The exchange-wide state every order on every market depends on. */
 export interface ChainExchange {
   paused: boolean;
@@ -45,6 +48,8 @@ export interface ChainExchange {
   maxSeatsPerDay: number;
   /** The trader seats the exchange's ledger can hold; null until the exchange is live on the current layout. */
   seatCapacity: number | null;
+  /** The layout whose calls open and fund a user's seat. */
+  layout: ChainLayout;
 }
 
 export interface PublicAddresses {

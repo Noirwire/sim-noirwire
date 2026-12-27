@@ -175,7 +175,7 @@ export class NextLayoutChain implements ProgramChain {
       marketsWithExt(rootData),
     );
     const rows = new Map<number, RiskRow>();
-    for (const marketId of this.options.marketIds) {
+    for (const marketId of new Set([...this.options.marketIds, ...perpIdsOf(root)])) {
       const page = pages.find((entry) => entry.page === Math.floor(marketId / RISK_ROWS_PER_PAGE));
       if (page && page.rows[marketId % RISK_ROWS_PER_PAGE])
         rows.set(marketId, riskRowOf(page, marketId));
@@ -193,27 +193,31 @@ export class NextLayoutChain implements ProgramChain {
     return params;
   }
 
-  /** The seat as the last syncs left it: collateral, the positions of the four slots and the pool, and the orders of `marketIds`. */
-  private async seat(marketIds: readonly number[]) {
+  /**
+   * The seat as the last syncs left it: collateral and the positions of the four slots from the
+   * last view, and the orders of `marketIds`. A sync shows the pool position of its own market
+   * alone, so while the pool holds more positions than the syncs of `marketIds` found, every
+   * other perpetual market of `perpIds` is synced too: the program counts all of them.
+   */
+  private async seat(marketIds: readonly number[], perpIds: readonly number[]) {
     const { trader } = this.options;
     const owner = new PublicKey(trader.address);
-    const positions = new Map<number, ChainPositionReading>();
+    const pooled = new Map<number, ChainPositionReading>();
     const orders: ChainOrderReading[] = [];
-    let collateral = 0n;
-    let seat: number | null = null;
-    for (const marketId of marketIds) {
+    const syncOn = async (marketId: number) => {
       if (!(await trader.sync(marketId))) {
         throw new Error(`the sync of the seat's view on market ${marketId} did not run`);
       }
       const data = await trader.account(this.addresses.view(owner));
       if (!data) throw new Error("the seat's view is not readable");
-      const view = decodeView(data);
-      const { snapshot } = view;
-      seat = view.seatRecorded ? view.seat : null;
-      collateral = snapshot.seat.collateral;
-      for (const position of snapshot.seat.positions) positions.set(position.marketId, position);
-      const pooled = viewOverflow(data).position;
-      if (pooled) positions.set(pooled.marketId, pooled);
+      const overflow = viewOverflow(data);
+      if (overflow.position) pooled.set(overflow.position.marketId, overflow.position);
+      return { view: decodeView(data), poolCount: overflow.overflowCount };
+    };
+    let last = null;
+    for (const marketId of marketIds) {
+      last = await syncOn(marketId);
+      const { snapshot } = last.view;
       for (const order of snapshot.orders) {
         orders.push({
           marketId: snapshot.marketId,
@@ -224,9 +228,19 @@ export class NextLayoutChain implements ProgramChain {
         });
       }
     }
+    if (last && last.poolCount > pooled.size) {
+      for (const marketId of perpIds.filter((id) => !marketIds.includes(id))) {
+        last = await syncOn(marketId);
+      }
+    }
+    if (!last) throw new Error("no market was synced, so the seat was not read");
+    const positions = new Map(pooled);
+    for (const position of last.view.snapshot.seat.positions) {
+      positions.set(position.marketId, position);
+    }
     return {
-      seat,
-      collateral,
+      seat: last.view.seatRecorded ? last.view.seat : null,
+      collateral: last.view.snapshot.seat.collateral,
       positions: [...positions.values()].map(({ marketId, base, quote, fundingCheckpoint }) => ({
         marketId,
         base,
@@ -285,13 +299,17 @@ export class NextLayoutChain implements ProgramChain {
     ]);
     if (!exchangeData) throw new Error("the exchange is not on this network");
     const exchange = decodeExchange(exchangeData);
-    const seatState = await this.seat(marketIds);
+    const seatState = await this.seat(marketIds, perpIdsOf(rows.root));
     if (seatState.seat === null) throw new Error("the house seat is not held");
     this.calls.seatedAt(seatState.seat);
     const budgetData = await trader.account(this.vault.budget(seatState.seat));
     if (!budgetData) throw new Error(`seat ${seatState.seat} has no shared budget`);
+    const heldMarketIds = seatState.positions
+      .filter((position) => position.base !== 0n)
+      .map((position) => position.marketId);
+    const quotedOrHeld = new Set([...marketIds, ...heldMarketIds]);
     const markets = await Promise.all(
-      marketIds.flatMap((marketId) => {
+      [...quotedOrHeld].flatMap((marketId) => {
         const row = rows.rows.get(marketId);
         return row ? [this.marketReading(marketId, row, decimalsOfToken)] : [];
       }),

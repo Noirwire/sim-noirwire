@@ -382,8 +382,12 @@ per-market makers, are then off. On mainnet it needs `HOUSE_MAKER_PROGRAM_BUDGET
 `HOUSE_MAKER_PROGRAM_TOTAL_LIMIT_NUSD` given (never defaulted), a total limit the budget can
 carry at 5x with its safety margin, `HOUSE_MAKER_PROGRAM_SAFETY_BPS` between 500 and 5000, and
 `DATA_DIR` named, where the kill switch file lives. It pulls every quote once its equity falls
-more than 10% under the budget, and keeps them pulled until the service restarts. The rest of
-this section describes the per-market makers:
+more than 10% under the budget, and writes `program-maker-loss-stop.json` to `DATA_DIR`. While
+that file is there the maker quotes nothing, through any restart and however far its equity
+recovers. To clear the stop, look at why the seat lost, then remove the file and restart the
+service; removing it while the service runs changes nothing until the restart. A file that
+cannot be read holds every quote pulled too. The rest of this section describes the
+per-market makers:
 
 - **Quotes expire.** Every resting order carries the program's own expiry, the requote
   interval plus 10 s, so a maker that dies leaves no quote standing for longer than that.

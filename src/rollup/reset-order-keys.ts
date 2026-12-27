@@ -7,6 +7,19 @@ export interface ResetCandidate {
   owner: Keypair;
 }
 
+/**
+ * The maker seats a reset may touch: one per market, each with the owner of its own seed, or with
+ * the program layout on the one house seat, which holds the first seed and quotes every market.
+ */
+export const resetCandidates = (
+  markets: readonly { id: string }[],
+  owners: readonly Keypair[],
+  houseSeat: boolean,
+): ResetCandidate[] =>
+  houseSeat
+    ? [{ market: "the house seat (every market)", owner: owners[0] }]
+    : markets.map((market, at) => ({ market: market.id, owner: owners[at] }));
+
 export interface ResetPorts {
   /** Replaces all four order keys of `owner` and returns where they then stand; null when the owner has no seat. */
   reset(owner: Keypair): Promise<KeyCheckpoint | null>;

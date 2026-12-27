@@ -138,6 +138,7 @@ const openWithTheKeys = async (
     orderKeys: firstOrderKeys(owner),
     token: collateral,
     amount: toChainAmount(GRANT_NUSD, collateral.decimals),
+    layout: (await program.exchange(connection)).layout,
   });
   transaction.sign(gate, owner, faucet);
   await sendDepositAndConfirm(connection, transaction);

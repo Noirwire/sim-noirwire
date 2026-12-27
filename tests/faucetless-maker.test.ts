@@ -305,6 +305,7 @@ const OPEN: ChainExchange = {
   quoteGuardOkUntilSeconds: PUBLISHED_AT_S + 180,
   maxSeatsPerDay: 5,
   seatCapacity: 2_048,
+  layout: "current",
 };
 
 const marketWith = (over: Partial<ChainMarket> = {}): RollupMarket => {

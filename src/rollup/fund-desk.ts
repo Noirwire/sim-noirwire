@@ -1,5 +1,6 @@
 import { type Keypair, PublicKey } from "@solana/web3.js";
 import type { Clock } from "../engine/clock.js";
+import type { ChainExchange } from "./chain-types.js";
 import type { Session } from "./connections.js";
 import { type CustodyTokenRef, DAILY_SEAT_LIMIT_ERROR, type Program } from "./program.js";
 import {
@@ -38,6 +39,8 @@ export interface FundDeskOptions {
   /** The collateral token the grant is paid in. */
   token: CustodyTokenRef;
   amountAtoms: bigint;
+  /** The exchange as last read from the chain, or null before the first read. */
+  exchange(): ChainExchange | null;
   clock: Clock;
   onError(what: string, error: unknown): void;
 }
@@ -144,7 +147,7 @@ export class FundDesk implements FundRequests {
   }
 
   async prepare(owner: string, orderKeys: string[]): Promise<Prepared> {
-    const { program, session, gate, faucet, token, amountAtoms, clock } = this.options;
+    const { program, session, gate, faucet, token, amountAtoms, exchange, clock } = this.options;
     const parsed = parseOwnerAndKeys(owner, orderKeys);
     if ("ok" in parsed) return parsed;
     const { ownerKey, keys } = parsed;
@@ -158,6 +161,7 @@ export class FundDesk implements FundRequests {
         orderKeys: keys,
         token,
         amount: amountAtoms,
+        layout: exchange()?.layout ?? "current",
       }),
     );
     const expiresAtMs = now + PREPARED_FOR_MS;

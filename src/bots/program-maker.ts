@@ -10,6 +10,7 @@ import type {
 import { type DesiredOrder, type ProgramPlan, planProgramQuotes } from "../markets/program-plan.js";
 import type { KeptOrders } from "../markets/shared-plan.js";
 import { backoffDelayMs } from "../scheduling/backoff.js";
+import type { LossStopLatch } from "./loss-stop-latch.js";
 import type { ControlMode } from "./maker-control.js";
 import { MAKER_LIMITS } from "./maker-limits.js";
 import { PriceHistory } from "./maker-safety.js";
@@ -78,10 +79,13 @@ export interface ProgramMakerHooks {
   mode?: () => Promise<ControlMode>;
   /** Called after a round that made no failed call, for the health ping. */
   afterGoodRound?: () => void;
+  /** Where a loss stop is kept, so that a restart stays stopped until an operator clears it. */
+  lossStop?: Pick<LossStopLatch, "tripped" | "trip" | "where">;
 }
 
 const WATCH_KEY = -2;
 const SWITCH_KEY = -3;
+const LOSS_STOP_KEY = -4;
 
 /**
  * Keeps the house maker's quotes on the program current. Each round reads the markets and the
@@ -99,6 +103,7 @@ export class ProgramMaker {
   private readonly backing = new Map<number, Backing>();
   private readonly noted = new Map<number, string>();
   private stopped = false;
+  private stopOnRecord = false;
 
   constructor(
     private readonly adapter: ProgramAdapter,
@@ -136,28 +141,65 @@ export class ProgramMaker {
     }
   }
 
-  /** True from the first round the seat's equity is past the loss limit under its budget, and after. */
-  private lossStopped(equity: bigint): boolean {
+  /** Whether a loss stop from before a restart is on record, read until the stop trips in this process. */
+  private async stopOnFile(): Promise<{ recorded: boolean } | { unreadable: unknown }> {
+    if (this.stopped || !this.hooks.lossStop) return { recorded: false };
+    try {
+      return { recorded: await this.hooks.lossStop.tripped() };
+    } catch (error) {
+      return { unreadable: error };
+    }
+  }
+
+  /**
+   * Why every quote is pulled for the loss stop, or null while it has not tripped. It trips the
+   * first round the seat's equity is past the loss limit under its budget, or when a stop is on
+   * record from before a restart, and holds from then on. A stop that could not be put on record
+   * is written again each round, and a record that cannot be read holds the quotes pulled.
+   */
+  private async lossStop(
+    equity: bigint,
+    now: number,
+    onFile: { recorded: boolean } | { unreadable: unknown },
+  ): Promise<string | null> {
+    const record = this.hooks.lossStop;
+    if (record && "unreadable" in onFile) {
+      return `the loss stop file ${record.where} cannot be read (${firstLine(onFile.unreadable)}), so every quote stays pulled`;
+    }
+    if ("recorded" in onFile && onFile.recorded) this.stopped = this.stopOnRecord = true;
     const floor = (this.config.budget * (BPS - BigInt(MAKER_LIMITS.drawdownStopBps))) / BPS;
     if (equity < floor) this.stopped = true;
-    return this.stopped;
+    if (!this.stopped) return null;
+    const limit = `loss stop: equity fell more than ${MAKER_LIMITS.drawdownStopBps / 100}% under the budget`;
+    if (!record) return `${limit}; it stays pulled until the service restarts`;
+    if (!this.stopOnRecord) {
+      try {
+        await record.trip(equity, now);
+        this.stopOnRecord = true;
+        this.say(LOSS_STOP_KEY, null);
+      } catch (error) {
+        this.say(
+          LOSS_STOP_KEY,
+          `the loss stop could not be written to ${record.where} (${firstLine(error)}); a restart would quote again, so it is written again next round`,
+        );
+      }
+    }
+    return `${limit}; it stays pulled until an operator removes ${record.where} and restarts the service`;
   }
 
   async round(): Promise<RoundReport> {
     const now = this.now();
-    const [markets, account, mode] = await Promise.all([
+    const [markets, account, mode, onFile] = await Promise.all([
       this.adapter.readMarkets(),
       this.adapter.readAccount(),
       this.switchMode(),
+      this.stopOnFile(),
     ]);
     const { volatilityBps, pulled } = this.watch(markets, now);
     const planInput = { config: this.config, markets, account, volatilityBps, pulled };
-    const lossStopped = this.lossStopped(account.equity);
-    const pulledReason = lossStopped
-      ? `loss stop: equity fell more than ${MAKER_LIMITS.drawdownStopBps / 100}% under the budget; it stays pulled until the service restarts`
-      : mode === "run"
-        ? null
-        : `the kill switch is set to ${mode}`;
+    const lossStopped = await this.lossStop(account.equity, now, onFile);
+    const pulledReason =
+      lossStopped ?? (mode === "run" ? null : `the kill switch is set to ${mode}`);
     const planFor = (kept?: readonly KeptOrders[]): ProgramPlan =>
       pulledReason === null
         ? planProgramQuotes({ ...planInput, kept })

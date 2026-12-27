@@ -665,6 +665,7 @@ export class RollupVenue implements Venue {
       faucet: settings.faucet,
       token: collateral,
       amountAtoms: toChainAmount(amount, collateral.decimals),
+      exchange: () => this.exchange,
       clock,
       onError: handlers.onError,
     });

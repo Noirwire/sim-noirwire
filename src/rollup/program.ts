@@ -5,13 +5,23 @@
  * an edit to these two files and nothing else.
  */
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { type Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import {
+  ComputeBudgetProgram,
+  type Connection,
+  Keypair,
+  PublicKey,
+  Transaction,
+  type TransactionInstruction,
+} from "@solana/web3.js";
+import {
+  EXCHANGE_LAYOUT_NEXT,
   INSURANCE_SEAT,
   Instructions,
+  InstructionsV4,
   LIQUIDATION_STATUS,
   MARKET_KIND,
   MARKET_STATUS,
+  MAX_COMPUTE_UNITS,
   MarketReader,
   ORACLE_HEALTH,
   ORDER_TYPE,
@@ -19,8 +29,10 @@ import {
   OrderKeyManager,
   OrderKeysRecovering,
   OutcomeUnknown,
+  PROFIT_WAIT,
   REUSE_COOLDOWN_MS,
   parseOrderKeyCheckpoint,
+  RESULT_KIND,
   RESULT_STATUS,
   SIDE,
   TraderClient,
@@ -29,6 +41,7 @@ import {
   clockOf,
   decodeExchange,
   decodeMarket,
+  decodeRoot4,
   decodeView,
   globalSocket,
   openSignedTransaction,
@@ -37,6 +50,7 @@ import {
   ownerExpiry,
   randomSecret,
   sendAndConfirm,
+  signed,
   verifyOwnerSignature,
   websocketUrl,
   type Exchange,
@@ -53,6 +67,7 @@ import {
 import type {
   ChainExchange,
   ChainFill,
+  ChainLayout,
   ChainMarket,
   ChainMarketStatus,
   ChainOracleHealth,
@@ -77,6 +92,7 @@ import { base58Of } from "./base58.js";
 import { backedOffSockets } from "./bot-socket.js";
 import { Session, connectionTo } from "./connections.js";
 import type { Generation } from "./generation.js";
+import type { SharedMakerCalls } from "./program-next-layout.js";
 import {
   MAKER_NOT_LISTED_ERROR,
   ORDER_NOT_FOUND_ERROR,
@@ -211,6 +227,7 @@ const chainExchangeOf = (exchange: Exchange): ChainExchange => ({
     : Number(exchange.quote.okUntil),
   maxSeatsPerDay: exchange.maxSeatsPerDay,
   seatCapacity: exchange.seatCapacity,
+  layout: exchange.layout === EXCHANGE_LAYOUT_NEXT ? "next" : "current",
 });
 
 const chainStatsOf = ({ orders, fills, openInterest }: Stats): ChainStats => ({
@@ -344,11 +361,17 @@ export interface OpenAndFundRequest {
   orderKeys: PublicKey[];
   token: CustodyTokenRef;
   amount: bigint;
+  /** The layout the exchange is on, whose calls the seat is opened and funded with. */
+  layout: ChainLayout;
 }
+
+/** A seat that signs with the shared-budget calls is on the next layout. */
+const layoutOf = (calls: SharedMakerCalls | undefined): ChainLayout => (calls ? "next" : "current");
 
 export class Program {
   readonly programId: PublicKey;
   private readonly instructions: Instructions;
+  private readonly nextCalls: InstructionsV4;
 
   /**
    * `sleep` and `say` are what a key reset waits and reports with; tests replace them so a
@@ -362,6 +385,28 @@ export class Program {
   ) {
     this.programId = new PublicKey(programId);
     this.instructions = new Instructions(this.programId);
+    this.nextCalls = new InstructionsV4(this.programId);
+  }
+
+  /** What opens a seat and replaces its order keys on `layout`. */
+  private seatCalls(layout: ChainLayout): Instructions | InstructionsV4 {
+    return layout === "next" ? this.nextCalls : this.instructions;
+  }
+
+  /** Refuses in plain words to send the next layout's calls while the exchange is not on it, which the program would refuse with a bare error number. */
+  private async requireNextLayout(connection: Connection): Promise<void> {
+    if ((await this.exchange(connection)).layout !== "next") {
+      throw new Error(
+        "the exchange is not on its next layout yet, which HOUSE_MAKER_PROGRAM_LAYOUT=1 needs",
+      );
+    }
+  }
+
+  /** Whether the root record makes profit wait, so that a collateral deposit names the seat's principal. */
+  private async profitWaits(connection: Connection): Promise<boolean> {
+    const root = await connection.getAccountInfo(this.nextCalls.next.root4);
+    if (!root) throw new Error("the exchange has no root record: it is not on the next layout");
+    return (decodeRoot4(root.data).gates & PROFIT_WAIT) !== 0;
   }
 
   /**
@@ -474,7 +519,10 @@ export class Program {
     return this.reader(connection).subscribeStats((stats) => onChange(chainStatsOf(stats)));
   }
 
-  /** Credits the seat of `owner` from the faucet. The program finds the seat through the owner's view. */
+  /**
+   * Credits the seat of `owner` from the faucet. The program finds the seat through the owner's
+   * view. A seat that signs with `calls` is funded with the next layout's deposit.
+   */
   async deposit(
     connection: Connection,
     faucet: Keypair,
@@ -482,31 +530,50 @@ export class Program {
     owner: string,
     target: DepositTarget,
     amount: bigint,
+    calls?: SharedMakerCalls,
   ): Promise<string> {
+    if (calls) await this.requireNextLayout(connection);
     const latest = await connection.getLatestBlockhash("confirmed");
     const transaction = new Transaction({ feePayer: faucet.publicKey, ...latest }).add(
-      this.depositInstruction(faucet.publicKey, token, new PublicKey(owner), target, amount),
+      await this.depositInstruction(connection, layoutOf(calls), {
+        faucet: faucet.publicKey,
+        token,
+        owner: new PublicKey(owner),
+        target,
+        amount,
+      }),
     );
     transaction.sign(faucet);
     return sendDepositAndConfirm(connection, transaction);
   }
 
-  private depositInstruction(
-    faucet: PublicKey,
-    token: CustodyTokenRef,
-    owner: PublicKey,
-    target: DepositTarget,
-    amount: bigint,
-  ) {
+  /** On the next layout a collateral deposit names the seat's principal while profit waits, which `connection` reads. */
+  private async depositInstruction(
+    connection: Connection,
+    layout: ChainLayout,
+    deposit: {
+      faucet: PublicKey;
+      token: CustodyTokenRef;
+      owner: PublicKey;
+      target: DepositTarget;
+      amount: bigint;
+    },
+  ): Promise<TransactionInstruction> {
+    const { faucet, token, owner, target, amount } = deposit;
     const custodyToken = custodyTokenOf(token);
-    return this.instructions.deposit(
-      faucet,
-      associatedTokenAddress(faucet, custodyToken.mint),
-      custodyToken,
-      owner,
-      target === "collateral" ? { collateral: true } : { spot: target.spotToken },
-      amount,
-    );
+    const from = associatedTokenAddress(faucet, custodyToken.mint);
+    if (target !== "collateral") {
+      const asset = { spot: target.spotToken };
+      return layout === "next"
+        ? this.nextCalls.deposit(faucet, from, custodyToken, owner, asset, amount)
+        : this.instructions.deposit(faucet, from, custodyToken, owner, asset, amount);
+    }
+    const asset = { collateral: true } as const;
+    if (layout === "current") {
+      return this.instructions.deposit(faucet, from, custodyToken, owner, asset, amount);
+    }
+    const principal = await this.profitWaits(connection);
+    return this.nextCalls.deposit(faucet, from, custodyToken, owner, asset, amount, principal);
   }
 
   /**
@@ -517,11 +584,17 @@ export class Program {
     connection: Connection,
     request: OpenAndFundRequest,
   ): Promise<Transaction> {
-    const { gate, faucet, owner, orderKeys, token, amount } = request;
+    const { gate, faucet, owner, orderKeys, token, amount, layout } = request;
     const latest = await connection.getLatestBlockhash("confirmed");
     return new Transaction({ feePayer: gate, ...latest }).add(
-      this.instructions.openTrader(gate, owner, orderKeys),
-      this.depositInstruction(faucet, token, owner, "collateral", amount),
+      this.seatCalls(layout).openTrader(gate, owner, orderKeys),
+      await this.depositInstruction(connection, layout, {
+        faucet,
+        token,
+        owner,
+        target: "collateral",
+        amount,
+      }),
     );
   }
 
@@ -531,12 +604,12 @@ export class Program {
    */
   async openTransaction(
     connection: Connection,
-    request: Pick<OpenAndFundRequest, "gate" | "owner" | "orderKeys">,
+    request: Pick<OpenAndFundRequest, "gate" | "owner" | "orderKeys" | "layout">,
   ): Promise<Transaction> {
-    const { gate, owner, orderKeys } = request;
+    const { gate, owner, orderKeys, layout } = request;
     const latest = await connection.getLatestBlockhash("confirmed");
     return new Transaction({ feePayer: gate, ...latest }).add(
-      this.instructions.openTrader(gate, owner, orderKeys),
+      this.seatCalls(layout).openTrader(gate, owner, orderKeys),
     );
   }
 
@@ -561,8 +634,9 @@ export class Program {
 
   /**
    * The whole `open_trader_signed` transaction, signed by the gate alone, which also pays:
-   * the owner's proof first and then the open. `lastValidBlockHeight` is the last block at
-   * which it can still land, and `signature` its id on the chain, in base58.
+   * the owner's proof first and then the open, `open_trader_signed_v4` on the next layout.
+   * `lastValidBlockHeight` is the last block at which it can still land, and `signature` its
+   * id on the chain, in base58.
    */
   async openSignedTransaction(
     connection: Connection,
@@ -573,17 +647,31 @@ export class Program {
       expiresAt: number;
       signature: Uint8Array;
       form: OwnerMessageForm;
+      layout: ChainLayout;
     },
   ): Promise<{ raw: Buffer; signature: string; lastValidBlockHeight: number }> {
-    const { gate, owner, orderKeys, expiresAt, signature, form } = request;
+    const { gate, owner, orderKeys, signature, form, layout } = request;
+    const expiresAt = BigInt(request.expiresAt);
     const blockhash = await connection.getLatestBlockhash("confirmed");
-    const built = await openSignedTransaction(
-      connection,
-      this.instructions,
-      gate,
-      { owner, orderKeys, expiresAt: BigInt(expiresAt), signature, form },
-      blockhash,
-    );
+    const built =
+      layout === "next"
+        ? await signed(
+            connection,
+            [
+              this.instructions.openTraderProof(owner, orderKeys, expiresAt, signature, form),
+              this.nextCalls.openTraderSigned(gate.publicKey, owner, orderKeys, expiresAt),
+            ],
+            gate,
+            [],
+            blockhash,
+          )
+        : await openSignedTransaction(
+            connection,
+            this.instructions,
+            gate,
+            { owner, orderKeys, expiresAt, signature, form },
+            blockhash,
+          );
     return {
       raw: built.raw,
       signature: base58Of(Buffer.from(built.signature, "base64")),
@@ -602,7 +690,8 @@ export class Program {
    * the owner key can take the keys back with it, which is why "refuse"
    * exists: it throws `KeyCheckpointRequired` and sends nothing. The one
    * case "refuse" lets through is a view that already holds exactly the first
-   * four keys, where nothing has moved and nothing needs to be sent.
+   * four keys, where nothing has moved and nothing needs to be sent. A seat that signs with
+   * `calls` is on the next layout and is sent that layout's `set_order_keys_v4`.
    */
   async ownTrader(
     rpcUrl: string,
@@ -610,7 +699,7 @@ export class Program {
     checkpoint?: KeyCheckpoint,
     life?: Generation,
     keyReset: KeyReset = "replace",
-    instructions?: Instructions,
+    calls?: SharedMakerCalls,
   ): Promise<ProgramTrader | null> {
     const connection = await this.ownerConnection(rpcUrl, owner, life);
     const account = await connection.getAccountInfo(
@@ -627,11 +716,11 @@ export class Program {
         throw new KeyCheckpointRequired(owner.publicKey.toBase58(), checkpoint !== undefined);
       } else {
         await this.waitOutCooldown(owner);
-        await this.sendNewOrderKeys(connection, owner, first);
+        await this.sendNewOrderKeys(connection, owner, first, layoutOf(calls));
         keys = first;
       }
     }
-    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life, instructions);
+    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life, calls);
   }
 
   /** A connection signed in as `owner`: the one place a trader's own sign-in happens, so a test can stand in for it. */
@@ -647,10 +736,12 @@ export class Program {
     connection: Connection,
     owner: Keypair,
     keys: OrderKeyManager,
+    layout: ChainLayout,
   ): Promise<void> {
+    if (layout === "next") await this.requireNextLayout(connection);
     await sendAndConfirm(
       connection,
-      [this.instructions.setOrderKeys(owner.publicKey, keys.publicKeys)],
+      [this.seatCalls(layout).setOrderKeys(owner.publicKey, keys.publicKeys)],
       owner,
     );
   }
@@ -659,12 +750,14 @@ export class Program {
    * The deliberate reset: puts the first four keys of the derivation in all four slots, signed by
    * the owner, and returns where the keys then stand, to be saved as the checkpoint. Null when
    * the owner has no seat. Whoever else holds this owner key can undo it the same way, so it is
-   * only ever run with every other instance stopped.
+   * only ever run with every other instance stopped. A seat that signs with `calls` is reset
+   * with the next layout's `set_order_keys_v4`.
    */
   async resetOrderKeys(
     rpcUrl: string,
     owner: Keypair,
     life?: Generation,
+    calls?: SharedMakerCalls,
   ): Promise<KeyCheckpoint | null> {
     const connection = await this.ownerConnection(rpcUrl, owner, life);
     const account = await connection.getAccountInfo(
@@ -673,14 +766,15 @@ export class Program {
     if (!account) return null;
     await this.waitOutCooldown(owner);
     const keys = OrderKeyManager.fresh(orderKeySeedOf(owner));
-    await this.sendNewOrderKeys(connection, owner, keys);
+    await this.sendNewOrderKeys(connection, owner, keys, layoutOf(calls));
     return keys.checkpoint;
   }
 
   /**
    * As `ownTrader`, and opens the seat with the gate's signature when there is none. The gate is
    * reached only then: a seat that exists is picked up with the owner key alone, so a process
-   * that holds no gate key (or whose gate sign-in is down) still finds its seat.
+   * that holds no gate key (or whose gate sign-in is down) still finds its seat. A seat that
+   * signs with `calls` is opened with the next layout's `open_trader_v4`.
    */
   async openOwnTrader(
     rpcUrl: string,
@@ -689,20 +783,21 @@ export class Program {
     checkpoint?: KeyCheckpoint,
     life?: Generation,
     keyReset: KeyReset = "replace",
-    instructions?: Instructions,
+    calls?: SharedMakerCalls,
   ): Promise<ProgramTrader> {
-    const existing = await this.ownTrader(rpcUrl, owner, checkpoint, life, keyReset, instructions);
+    const existing = await this.ownTrader(rpcUrl, owner, checkpoint, life, keyReset, calls);
     if (existing) return existing;
     if (!gate) throw new SeatNotOpen(owner.publicKey.toBase58());
-    await gate.use((connection) =>
-      sendAndConfirm(
-        connection,
-        [this.instructions.openTrader(gate.key.publicKey, owner.publicKey, firstOrderKeys(owner))],
-        gate.key,
-        [owner],
-      ),
+    const open = this.seatCalls(layoutOf(calls)).openTrader(
+      gate.key.publicKey,
+      owner.publicKey,
+      firstOrderKeys(owner),
     );
-    return this.newTrader(rpcUrl, owner, life, instructions);
+    await gate.use(async (connection) => {
+      if (calls) await this.requireNextLayout(connection);
+      await sendAndConfirm(connection, [open], gate.key, [owner]);
+    });
+    return this.newTrader(rpcUrl, owner, life, calls);
   }
 
   /** A trader just opened with `firstOrderKeys(owner)`, before it sent anything. */
@@ -710,11 +805,11 @@ export class Program {
     rpcUrl: string,
     owner: Keypair,
     life?: Generation,
-    instructions?: Instructions,
+    calls?: SharedMakerCalls,
   ): Promise<ProgramTrader> {
     const connection = await signedInConnection(rpcUrl, owner, life, true);
     const keys = OrderKeyManager.fresh(orderKeySeedOf(owner));
-    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life, instructions);
+    return new ProgramTrader(rpcUrl, owner, keys, this.programId, connection, life, calls);
   }
 }
 
@@ -810,6 +905,43 @@ const nativeSocket = globalSocket();
  */
 const BOT_VIEW_SOCKETS = nativeSocket && backedOffSockets(nativeSocket);
 
+/** The one step of the client every order is built through, which this release keeps private. */
+type KeyedCall = (
+  kind: number,
+  expirySeconds: number,
+  waits: unknown,
+  build: (...call: never[]) => TransactionInstruction[],
+  now: unknown,
+) => Promise<unknown>;
+
+/**
+ * The house seat's shared order values the seat across every market it holds, which on a busy
+ * seat costs more than the 200,000 units an instruction is given unasked; the program meters
+ * every order under 1,400,000. The client sends no compute request with an order and offers no
+ * way to add one, so each of this client's orders is preceded by a request for the most a
+ * transaction may have. A client release without that step fails here, at the start, rather
+ * than sending orders that may run out of compute.
+ */
+const withComputeForOrders = (client: TraderClient): TraderClient => {
+  const seam = client as unknown as { keyedCall?: KeyedCall };
+  const keyedCall = seam.keyedCall?.bind(client);
+  if (!keyedCall) {
+    throw new Error(
+      "this client release builds orders differently: the house seat cannot ask for compute",
+    );
+  }
+  const computeLimit = ComputeBudgetProgram.setComputeUnitLimit({ units: MAX_COMPUTE_UNITS });
+  seam.keyedCall = (kind, expirySeconds, waits, build, now) =>
+    keyedCall(
+      kind,
+      expirySeconds,
+      waits,
+      kind === RESULT_KIND.place ? (...call) => [computeLimit, ...build(...call)] : build,
+      now,
+    );
+  return client;
+};
+
 /** One trader: signs in as its owner, trades with order keys from a reused pool, reads its own view. */
 export class ProgramTrader {
   private client: TraderClient;
@@ -837,21 +969,22 @@ export class ProgramTrader {
     connection: Connection,
     /** The generation it was made for: once it ends the trader sends nothing and refuses every call. */
     private readonly life?: Generation,
-    /** The builders the client signs with, where they are not the current layout's. */
-    private readonly instructions?: Instructions,
+    /** The builders the client signs with on the next layout: the house seat's shared orders. */
+    private readonly calls?: SharedMakerCalls,
   ) {
     this.client = this.clientOn(connection);
   }
 
   private clientOn(connection: Connection): TraderClient {
-    return new TraderClient(
+    const client = new TraderClient(
       connection,
       connection,
       this.owner.publicKey,
       this.keys,
       this.programId,
-      { socket: BOT_VIEW_SOCKETS, instructions: this.instructions },
+      { socket: BOT_VIEW_SOCKETS, instructions: this.calls },
     );
+    return this.calls ? withComputeForOrders(client) : client;
   }
 
   /** The bytes of an account as the trader's own connection reads them, or null when there is none. */

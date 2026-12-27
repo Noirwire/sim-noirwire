@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { LossStopLatch, lossStopPath } from "../src/bots/loss-stop-latch.js";
 import { ProgramMaker, type ProgramMakerHooks } from "../src/bots/program-maker.js";
 import { freshProgram, testConfig, usd } from "./program-helpers.js";
 import type { FakeProgram } from "./program-fake.js";
@@ -378,5 +381,106 @@ describe("the loss stop", () => {
     expect(program.orders.size).toBe(0);
     clock.now += 60_000;
     expect((await maker.round()).halted).toContain("loss stop");
+  });
+
+  it("stays pulled when equity recovers above the limit", async () => {
+    const { program, maker } = setup({}, {}, true, 520);
+    expect((await maker.round()).halted).toContain("loss stop");
+
+    program.credit(usd(100));
+
+    expect((await maker.round()).halted).toContain("loss stop");
+    expect(program.orders.size).toBe(0);
+  });
+});
+
+describe("the loss stop across a restart", () => {
+  const dir = join("data-test", `loss-stop-${process.pid}`);
+  beforeAll(() => mkdirSync(dir, { recursive: true }));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  let count = 0;
+  const latchFile = () => {
+    count += 1;
+    return lossStopPath(join(dir, `service-${count}`));
+  };
+  /** The service started again on the same seat and data folder: a new maker, nothing kept in memory. */
+  const restarted = (program: FakeProgram, path: string, lines: string[] = []) =>
+    new ProgramMaker(
+      program,
+      testConfig({ maxWritesPerRound: 100 }),
+      (line) => lines.push(line),
+      () => 1_000_000,
+      { lossStop: new LossStopLatch(path) },
+    );
+
+  it("stays pulled after a restart with equity recovered, until an operator clears it", async () => {
+    const path = latchFile();
+    const { program, maker } = setup({}, { lossStop: new LossStopLatch(path) }, true, 520);
+    expect((await maker.round()).halted).toContain("loss stop");
+
+    program.credit(usd(100));
+    const again = restarted(program, path);
+    await again.round();
+    const report = await again.round();
+
+    expect(report.halted).toContain("loss stop");
+    expect(program.orders.size).toBe(0);
+
+    rmSync(path);
+    const cleared = restarted(program, path);
+    await cleared.round();
+    expect((await cleared.round()).halted).toBeNull();
+  });
+
+  it("says how the operator clears it", async () => {
+    const path = latchFile();
+    const { maker } = setup({}, { lossStop: new LossStopLatch(path) }, true, 520);
+
+    const report = await maker.round();
+
+    expect(report.halted).toContain(path);
+  });
+
+  it("holds every quote pulled while the stop's file cannot be read", async () => {
+    const path = latchFile();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "not a loss stop");
+    const lines: string[] = [];
+    const program = freshProgram();
+    const maker = restarted(program, path, lines);
+
+    await maker.round();
+    const report = await maker.round();
+
+    expect(report.halted).toContain("cannot be read");
+    expect(program.orders.size).toBe(0);
+  });
+
+  it("writes the stop again on the next round when the first write fails, and stays pulled meanwhile", async () => {
+    let writes = 0;
+    const kept: bigint[] = [];
+    const { program, maker, lines } = setup(
+      {},
+      {
+        lossStop: {
+          tripped: async () => kept.length > 0,
+          trip: async (equity) => {
+            writes += 1;
+            if (writes === 1) throw new Error("disk full");
+            kept.push(equity);
+          },
+          where: "the loss stop file",
+        },
+      },
+      true,
+      520,
+    );
+
+    expect((await maker.round()).halted).toContain("loss stop");
+    expect(lines.some((line) => line.includes("disk full"))).toBe(true);
+    program.credit(usd(100));
+    expect((await maker.round()).halted).toContain("loss stop");
+
+    expect(kept).toHaveLength(1);
   });
 });

@@ -1,5 +1,6 @@
 import { houseSeatTraderKey } from "../bots/bot-traders.js";
 import { healthPing } from "../bots/health-ping.js";
+import { LossStopLatch, lossStopPath } from "../bots/loss-stop-latch.js";
 import { MakerControl, controlPath } from "../bots/maker-control.js";
 import { ProgramMaker, type RoundReport } from "../bots/program-maker.js";
 import { type Config } from "../config/config.js";
@@ -55,7 +56,11 @@ export const openProgramBots = async (
     programConfig,
     (line) => problems.onError(line, null),
     () => systemClock.nowMs(),
-    { mode: async () => (await control.read())?.mode ?? "run", afterGoodRound },
+    {
+      mode: async () => (await control.read())?.mode ?? "run",
+      afterGoodRound,
+      lossStop: new LossStopLatch(lossStopPath(config.DATA_DIR)),
+    },
   );
 
   let last: RoundReport | null = null;

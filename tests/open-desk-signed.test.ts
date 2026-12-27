@@ -2,7 +2,7 @@ import { createPrivateKey, sign } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Connection, Ed25519Program, Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import { ownerActionSpecEnvelope } from "@noirwire/orderbook";
+import { Instructions, InstructionsV4, ownerActionSpecEnvelope } from "@noirwire/orderbook";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Activity } from "../src/activity/activity.js";
@@ -34,7 +34,16 @@ const EXCHANGE: ChainExchange = {
   quoteGuardOkUntilSeconds: null,
   maxSeatsPerDay: 10,
   seatCapacity: 2_048,
+  layout: "current",
 };
+const ANY_KEYS = Array.from({ length: 4 }, () => Keypair.generate().publicKey);
+/** The first eight bytes of an instruction's data name it. */
+const OPEN_TRADER_SIGNED = new Instructions()
+  .openTraderSigned(PublicKey.default, PublicKey.default, ANY_KEYS, 0n)
+  .data.subarray(0, 8);
+const OPEN_TRADER_SIGNED_V4 = new InstructionsV4()
+  .openTraderSigned(PublicKey.default, PublicKey.default, ANY_KEYS, 0n)
+  .data.subarray(0, 8);
 const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
 beforeAll(() => mkdirSync(DIR, { recursive: true }));
@@ -79,6 +88,7 @@ const serviceWith = async (
     perIp?: number;
     signed?: boolean;
     outcome?: Outcome;
+    exchange?: ChainExchange;
   } = {},
 ) => {
   counter += 1;
@@ -153,7 +163,7 @@ const serviceWith = async (
         { perDay: options.perDay ?? 3, perAskerPerDay: options.perIp ?? 1 },
         clock,
       ),
-      exchange: () => EXCHANGE,
+      exchange: () => options.exchange ?? EXCHANGE,
       clock,
       log: (line) => lines.push(line),
       onError: () => {},
@@ -295,6 +305,21 @@ describe("opening an account with a signed message", () => {
     expect(seat.signatures).toEqual([base58Of(sent[0].signature ?? new Uint8Array(64))]);
     expect(seat.lastValidBlockHeight).toBe(1);
   });
+
+  it.each([
+    ["current", "open_trader_signed", OPEN_TRADER_SIGNED],
+    ["next", "open_trader_signed_v4", OPEN_TRADER_SIGNED_V4],
+  ] as const)(
+    "opens on an exchange on the %s layout with %s after the owner's proof",
+    async (layout, _name, instruction) => {
+      const { owners, sent, open } = await serviceWith({ exchange: { ...EXCHANGE, layout } });
+
+      expect((await open(owners[0])).statusCode).toBe(200);
+
+      expect(sent[0].instructions[0].programId.equals(Ed25519Program.programId)).toBe(true);
+      expect(sent[0].instructions[1].data.subarray(0, 8)).toEqual(instruction);
+    },
+  );
 
   it("settles the seat as opened once the sweep sees it finalized", async () => {
     const { owners, open, answer, ledger, makeDesk } = await serviceWith();

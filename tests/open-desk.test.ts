@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Connection, Keypair, Transaction } from "@solana/web3.js";
+import { Instructions, InstructionsV4 } from "@noirwire/orderbook";
+import { type Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Activity } from "../src/activity/activity.js";
@@ -32,7 +33,16 @@ const EXCHANGE: ChainExchange = {
   quoteGuardOkUntilSeconds: null,
   maxSeatsPerDay: 5,
   seatCapacity: 2_048,
+  layout: "current",
 };
+const ANY_KEYS = Array.from({ length: 4 }, () => Keypair.generate().publicKey);
+/** The first eight bytes of an instruction's data name it. */
+const OPEN_TRADER = new Instructions()
+  .openTrader(PublicKey.default, PublicKey.default, ANY_KEYS)
+  .data.subarray(0, 8);
+const OPEN_TRADER_V4 = new InstructionsV4()
+  .openTrader(PublicKey.default, PublicKey.default, ANY_KEYS)
+  .data.subarray(0, 8);
 
 beforeAll(() => mkdirSync(DIR, { recursive: true }));
 afterAll(() => rmSync(DIR, { recursive: true, force: true }));
@@ -266,6 +276,22 @@ describe("opening an account on mainnet", () => {
       [gate.publicKey, owners[0].publicKey].map((key) => key.toBase58()).sort(),
     );
   });
+
+  it.each([
+    ["current", "open_trader", OPEN_TRADER],
+    ["next", "open_trader_v4", OPEN_TRADER_V4],
+  ] as const)(
+    "opens on an exchange on the %s layout with %s",
+    async (layout, _name, instruction) => {
+      const { owners, sent, open } = await serviceWith((o) => `${o[0].publicKey.toBase58()}\n`, {
+        exchange: { ...EXCHANGE, layout },
+      });
+
+      expect((await open(owners[0])).statusCode).toBe(200);
+
+      expect(sent[0].instructions[0].data.subarray(0, 8)).toEqual(instruction);
+    },
+  );
 
   it("hands out the prepared transaction already signed by the gate, with the owner's slot empty", async () => {
     const { owners, gate, prepare } = await serviceWith((o) => `${o[0].publicKey.toBase58()}\n`);

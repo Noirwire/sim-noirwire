@@ -296,6 +296,7 @@ describe("the funding desk when the transaction does not go through", () => {
       faucet,
       token: { mint: Keypair.generate().publicKey.toBase58(), custodyNonce: "7" },
       amountAtoms: 5_000_000_000n,
+      exchange: () => null,
       clock: new ManualClock(1_000),
       onError: () => {},
     });

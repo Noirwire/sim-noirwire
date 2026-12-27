@@ -153,7 +153,15 @@ export class BotAccounts {
       }
       const faucetKey = settings.faucet;
       await faucet.use((connection) =>
-        program.deposit(connection, faucetKey, chainToken, trader.address, target, wanted - has),
+        program.deposit(
+          connection,
+          faucetKey,
+          chainToken,
+          trader.address,
+          target,
+          wanted - has,
+          bot.calls,
+        ),
       );
     }
     this.funded.add(key);

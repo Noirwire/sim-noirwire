@@ -4,7 +4,7 @@ import { base58Of } from "./base58.js";
 import { type Admission, RECORD_NOT_WRITTEN } from "../gate/admission.js";
 import type { Session } from "./connections.js";
 import { type Refusal, parseOwnerAndKeys, refusalOf } from "./fund-desk.js";
-import type { ChainExchange } from "./chain-types.js";
+import type { ChainExchange, ChainLayout } from "./chain-types.js";
 import type { OwnerMessageForm, Program } from "./program.js";
 import { ACCOUNT_EXISTS_ERROR, SEAT_ALREADY_OPEN_ERROR, ownerRefusalOf } from "./program-errors.js";
 import { reconcileSeat } from "./reconcile-seat.js";
@@ -229,6 +229,11 @@ export class OpenDesk implements OpenRequests, SignedOpenRequests, SeatSweeping 
     return this.options.exchange()?.maxSeatsPerDay ?? null;
   }
 
+  /** The layout a new seat is opened on: the current one until the exchange has been read. */
+  private layout(): ChainLayout {
+    return this.options.exchange()?.layout ?? "current";
+  }
+
   async prepare(request: OpenRequest): Promise<OpenPrepared> {
     const parsed = parseOwnerAndKeys(request.owner, request.orderKeys);
     if ("ok" in parsed) return parsed;
@@ -379,6 +384,7 @@ export class OpenDesk implements OpenRequests, SignedOpenRequests, SeatSweeping 
           gate: gate.publicKey,
           owner: ownerKey,
           orderKeys: keys,
+          layout: this.layout(),
         }),
       );
     } catch (error) {
@@ -807,6 +813,7 @@ export class OpenDesk implements OpenRequests, SignedOpenRequests, SeatSweeping 
           expiresAt: request.expiresAt,
           signature: signed.signature,
           form: signed.form,
+          layout: this.layout(),
         }),
       );
     } catch (error) {
