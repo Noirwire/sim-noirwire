@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   EXIT_LIMIT,
   type ExitListing,
@@ -9,19 +9,18 @@ import {
 import {
   type ExitChain,
   type ExitCounter,
-  type ExitMarket,
   ExitTrader,
   type ExitTraderOrder,
   type ExitTraderPlaced,
 } from "../src/bots/exit-trader.js";
 import { SeededRandom } from "../src/bots/rng.js";
+import type { TakerMarket } from "../src/bots/taker-order.js";
+import { absBigInt } from "../src/engine/money.js";
 import { ORDER_FOLLOW_UPS } from "../src/engine/venue-orders.js";
 
 const TICK = 10n;
 const START_MARK = 100_000n;
 const BPS = 10_000n;
-
-const absolute = (lots: bigint): bigint => (lots < 0n ? -lots : lots);
 
 /** A seat on one market that keeps its exits the way the program does, and fires them when told the mark. */
 class FakeExitChain implements ExitChain {
@@ -36,13 +35,13 @@ class FakeExitChain implements ExitChain {
   tamper: ((listing: ExitListing) => ExitListing) | null = null;
   private nextHandle = 1n;
 
-  async market(): Promise<ExitMarket> {
+  async market(): Promise<TakerMarket> {
     return { mark: this.mark, tick: TICK, minSize: 2n, minNotional: 1_000_000n };
   }
 
   async place(order: ExitTraderOrder): Promise<ExitTraderPlaced> {
     this.orders.push(order);
-    const most = order.reduceOnly ? absolute(this.position) : order.size;
+    const most = order.reduceOnly ? absBigInt(this.position) : order.size;
     const room = this.fillsAtMost !== null && this.fillsAtMost < most ? this.fillsAtMost : most;
     const filled = room < order.size ? room : order.size;
     this.position += order.side === "buy" ? filled : -filled;
@@ -113,11 +112,11 @@ class FakeExitChain implements ExitChain {
           : this.mark <= exit.trigger;
       if (!reached) continue;
       const entitled = exit.whole
-        ? absolute(this.position)
+        ? absBigInt(this.position)
         : exit.shareBps > 0
           ? BigInt(Math.floor((exit.cum * exit.shareBps) / 10_000) - exit.executed)
           : BigInt(exit.lots - exit.executed);
-      const closed = entitled < absolute(this.position) ? entitled : absolute(this.position);
+      const closed = entitled < absBigInt(this.position) ? entitled : absBigInt(this.position);
       this.position += long ? -closed : closed;
       this.exits.delete(exit.handle);
     }
@@ -148,7 +147,26 @@ const traderOn = (chain: FakeExitChain, seed = 7) => {
 const openings = (chain: FakeExitChain): ExitTraderOrder[] =>
   chain.orders.filter((order) => order.exits.length > 0);
 
+/** What each of forty seeded traders sent on its second round from flat: the orders that carried exits. */
+const openingsOfSeeds = async (): Promise<ExitTraderOrder[][]> => {
+  const seeded: ExitTraderOrder[][] = [];
+  for (let seed = 1; seed <= 40; seed += 1) {
+    const chain = new FakeExitChain();
+    const { trader } = traderOn(chain, seed);
+    await trader.tick();
+    await trader.tick();
+    seeded.push(openings(chain));
+  }
+  return seeded;
+};
+
 describe("the exit trader's orders", () => {
+  let seeded: ExitTraderOrder[][];
+
+  beforeAll(async () => {
+    seeded = await openingsOfSeeds();
+  });
+
   it("starts clean: takes back every exit and closes the position a previous run left", async () => {
     const chain = new FakeExitChain();
     chain.position = -40n;
@@ -176,13 +194,7 @@ describe("the exit trader's orders", () => {
   });
 
   it("opens from flat with one to eight exits, on tick, on the side each belongs, within the whole", async () => {
-    for (let seed = 1; seed <= 40; seed += 1) {
-      const chain = new FakeExitChain();
-      const { trader } = traderOn(chain, seed);
-      await trader.tick();
-      await trader.tick();
-
-      const [order] = openings(chain);
+    for (const [order] of seeded) {
       expect(order).toBeDefined();
       const { exits, side, size } = order!;
       expect(exits.length).toBeGreaterThanOrEqual(1);
@@ -196,7 +208,7 @@ describe("the exit trader's orders", () => {
         expect(exit.trigger % TICK).toBe(0n);
         const above = (exit.kind === "takeProfit") === long;
         expect(above ? exit.trigger > START_MARK : exit.trigger < START_MARK).toBe(true);
-        expect(absolute(exit.trigger - START_MARK) * BPS).toBeLessThanOrEqual(
+        expect(absBigInt(exit.trigger - START_MARK) * BPS).toBeLessThanOrEqual(
           START_MARK * 1_000n + TICK * BPS,
         );
         const closes = exit.whole ? size : (size * BigInt(exit.shareBps!)) / BPS;
@@ -207,15 +219,9 @@ describe("the exit trader's orders", () => {
   });
 
   it("mixes take profits and stop losses, shares and wholes, near triggers and far ones", async () => {
-    const all: ExitOrder[] = [];
-    for (let seed = 1; seed <= 40; seed += 1) {
-      const chain = new FakeExitChain();
-      const { trader } = traderOn(chain, seed);
-      await trader.tick();
-      await trader.tick();
-      all.push(...openings(chain).flatMap((order) => order.exits));
-    }
-    const near = (exit: ExitOrder) => absolute(exit.trigger - START_MARK) * BPS <= START_MARK * 40n;
+    const all: ExitOrder[] = seeded.flat().flatMap((order) => order.exits);
+    const near = (exit: ExitOrder) =>
+      absBigInt(exit.trigger - START_MARK) * BPS <= START_MARK * 40n;
 
     expect(all.some((exit) => exit.kind === "takeProfit")).toBe(true);
     expect(all.some((exit) => exit.kind === "stopLoss")).toBe(true);
@@ -239,7 +245,7 @@ describe("the exit trader's orders", () => {
     expect(rest.length).toBeLessThanOrEqual(ORDER_FOLLOW_UPS);
     expect(rest.every((order) => order.exits.length === 0 && !order.reduceOnly)).toBe(true);
     expect(rest[0]!.size).toBe(opening!.size - 3n);
-    expect(absolute(chain.position)).toBe(3n * BigInt(1 + rest.length));
+    expect(absBigInt(chain.position)).toBe(3n * BigInt(1 + rest.length));
   });
 });
 

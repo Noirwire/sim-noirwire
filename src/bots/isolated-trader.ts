@@ -1,14 +1,13 @@
 import { BPS_PER_WHOLE, absBigInt, ceilDiv, maxBigInt, minBigInt } from "../engine/money.js";
-import { placeWithFollowUps } from "../engine/venue-orders.js";
-import type { SeededRandom } from "./rng.js";
 import {
   type TakerMarket,
   type TakerOrder,
   type TakerPlaced,
   flowOf,
   smallOrderSize,
-  worstPrice,
+  takeWithFollowUps,
 } from "./taker-order.js";
+import { type TraderOptions, type TraderReporter, reporterOf } from "./trader-report.js";
 
 /** A market as the isolated trader sizes its orders and its bucket, in the program's units. */
 export interface IsolatedMarket extends TakerMarket {
@@ -57,14 +56,6 @@ export type IsolatedCounter =
   | "reconciled"
   | "invariantFailures";
 
-interface IsolatedTraderOptions {
-  name: string;
-  random: SeededRandom;
-  count(counter: IsolatedCounter, by: number): void;
-  /** One line worth a look: each invariant failure, and each call the program refused. */
-  report(line: string): void;
-}
-
 /** The bucket holds this many times the position's initial margin before the trader opens it. */
 const BUCKET_MARGINS = 4n;
 /** How far the mark may move the trader's way between its reading and a move out above the allowed amount, which must still be refused. */
@@ -98,11 +89,14 @@ export class IsolatedTrader {
   /** False after a round that failed: what the program holds is then unknown, and is read again without a check. */
   private inStep = false;
   private waitNoted = false;
+  private readonly reporter: TraderReporter;
 
   constructor(
     private readonly chain: IsolatedChain,
-    private readonly options: IsolatedTraderOptions,
-  ) {}
+    private readonly options: TraderOptions<IsolatedCounter>,
+  ) {
+    this.reporter = reporterOf(options);
+  }
 
   /** One round: the seat read back and checked, then one action. */
   async tick(): Promise<void> {
@@ -197,25 +191,17 @@ export class IsolatedTrader {
       }
     }
     if (this.fundingMoved) this.ledger = null;
-    this.fail(failures);
+    this.reporter.fail(failures);
     this.adopt(seat);
-  }
-
-  private fail(failures: string[]): void {
-    this.options.count("invariantFailures", failures.length);
-    for (const failure of failures) {
-      this.options.report(`INVARIANT FAILED ${this.options.name}: ${failure}`);
-    }
-  }
-
-  private refused(what: string, why: string): void {
-    this.options.report(`${this.options.name}: the program refused to ${what}: ${why}`);
   }
 
   private async switchTo(isolated: boolean): Promise<void> {
     const switched = await this.chain.setMode(isolated);
     if ("refused" in switched) {
-      return this.refused(`put the market in ${marginName(isolated)} margin`, switched.refused);
+      return this.reporter.refused(
+        `put the market in ${marginName(isolated)} margin`,
+        switched.refused,
+      );
     }
     this.options.count("switched", 1);
     this.isolated = isolated;
@@ -226,13 +212,15 @@ export class IsolatedTrader {
   /** Moves `amount` into the bucket, when collateral holds it. */
   private async moveIn(amount: bigint, collateral?: bigint): Promise<void> {
     if (collateral !== undefined && collateral < amount) {
-      return this.refused(
+      return this.reporter.refused(
         `move ${amount} into the bucket`,
         `the seat holds ${collateral} of collateral`,
       );
     }
     const moved = await this.chain.move(amount);
-    if ("refused" in moved) return this.refused(`move ${amount} into the bucket`, moved.refused);
+    if ("refused" in moved) {
+      return this.reporter.refused(`move ${amount} into the bucket`, moved.refused);
+    }
     this.options.count("movedIn", 1);
     await this.movedTo(amount, moved.cash);
   }
@@ -246,7 +234,7 @@ export class IsolatedTrader {
         this.fundingMoved = true;
         this.ledger = null;
       } else {
-        this.fail([
+        this.reporter.fail([
           `the move of ${amount} left the bucket at ${cash}, and its model at ${expected}`,
         ]);
       }
@@ -273,9 +261,9 @@ export class IsolatedTrader {
     const tried = await this.chain.move(-above);
     if ("refused" in tried) {
       if (tried.bucketShort) this.options.count("overdrawRefused", 1);
-      else this.refused(`take ${above} out of the bucket`, tried.refused);
+      else this.reporter.refused(`take ${above} out of the bucket`, tried.refused);
     } else {
-      this.fail([
+      this.reporter.fail([
         `a move of ${above} out of the bucket landed, above the ${seat.removable} the program allows`,
       ]);
       this.bucket = tried.cash;
@@ -285,7 +273,7 @@ export class IsolatedTrader {
     if (allowed < 1n) return;
     const moved = await this.chain.move(-allowed);
     if ("refused" in moved) {
-      return this.refused(`take ${allowed} out of the bucket`, moved.refused);
+      return this.reporter.refused(`take ${allowed} out of the bucket`, moved.refused);
     }
     this.options.count("movedOut", 1);
     await this.movedTo(-allowed, moved.cash);
@@ -295,20 +283,11 @@ export class IsolatedTrader {
     if (market.mark <= 0n) return;
     const side = this.options.random.nextBool() ? "buy" : "sell";
     this.fundingAt = market.fundingIndex;
-    const { filled } = await placeWithFollowUps(
-      size,
-      async (lots) =>
-        this.filled(
-          await this.chain.place({
-            side,
-            price: worstPrice(market, side),
-            size: lots,
-            reduceOnly: false,
-          }),
-          side,
-          "open a position",
-        ),
-      (placed) => placed,
+    const filled = await takeWithFollowUps(
+      this.chain,
+      market,
+      { side, size, reduceOnly: false },
+      (placed) => this.filled(placed, side, "open a position"),
     );
     if (filled > 0n) this.options.count("traded", 1);
     else this.fundingAt = null;
@@ -336,29 +315,24 @@ export class IsolatedTrader {
   ): Promise<{ filled: bigint; net: bigint }> {
     const side = position > 0n ? "sell" : "buy";
     let net = 0n;
-    const { filled } = await placeWithFollowUps(
-      absBigInt(position),
-      async (lots) => {
-        const placed = await this.chain.place({
-          side,
-          price: worstPrice(market, side),
-          size: lots,
-          reduceOnly: true,
-        });
-        net += flowOf(placed, side);
-        return this.filled(placed, side, "close the position");
+    const filled = await takeWithFollowUps(
+      this.chain,
+      market,
+      { side, size: absBigInt(position), reduceOnly: true },
+      (placed) => {
+        net += this.filled(placed, side, "close the position");
       },
-      (placed) => placed,
     );
     return { filled, net };
   }
 
-  /** Books one try of an order into the model: its flow into the ledger, its fee out of the bucket in isolated margin. */
-  private filled(placed: TakerPlaced, side: "buy" | "sell", what: string): TakerPlaced {
-    if (placed.refused) this.refused(what, placed.refused);
-    if (this.ledger !== null) this.ledger += flowOf(placed, side);
+  /** Books one try of an order into the model: its flow into the ledger, its fee out of the bucket in isolated margin. Returns the flow. */
+  private filled(placed: TakerPlaced, side: "buy" | "sell", what: string): bigint {
+    if (placed.refused) this.reporter.refused(what, placed.refused);
+    const flow = flowOf(placed, side);
+    if (this.ledger !== null) this.ledger += flow;
     if (this.isolated && this.bucket !== null) this.bucket -= placed.fee;
-    return placed;
+    return flow;
   }
 }
 

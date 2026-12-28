@@ -260,27 +260,24 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       ? new SharedMakerCalls(new PublicKey(deployment.programId))
       : undefined;
   const exitCalls = houseSeatCalls && new ExitTraderCalls(new PublicKey(deployment.programId));
-  const exitTraderRoles = exitCalls
-    ? Array.from({ length: config.EXIT_TRADERS }, (_, at) => ({
-        key: exitTraderKey(at),
-        tradesPerps: true,
-        tradesSpot: false,
-        calls: exitCalls,
-      }))
-    : [];
   const ownSeatCalls = houseSeatCalls && new OwnSeatCalls(new PublicKey(deployment.programId));
-  const ownSeatRoles = (count: number, keyOf: (at: number) => string): BotRole[] =>
-    ownSeatCalls
+  const seatRoles = (
+    calls: BotRole["calls"] | undefined,
+    count: number,
+    keyOf: (at: number) => string,
+  ): BotRole[] =>
+    calls
       ? Array.from({ length: count }, (_, at) => ({
           key: keyOf(at),
           tradesPerps: true,
           tradesSpot: false,
-          calls: ownSeatCalls,
+          calls,
         }))
       : [];
-  const isolatedTraderRoles = ownSeatRoles(config.ISOLATED_TRADERS, isolatedTraderKey);
-  const withdrawerRoles = ownSeatRoles(config.WITHDRAWERS, withdrawerKey);
-  const vaultDepositorRoles = ownSeatRoles(config.VAULT_DEPOSITORS, vaultDepositorKey);
+  const exitTraderRoles = seatRoles(exitCalls, config.EXIT_TRADERS, exitTraderKey);
+  const isolatedTraderRoles = seatRoles(ownSeatCalls, config.ISOLATED_TRADERS, isolatedTraderKey);
+  const withdrawerRoles = seatRoles(ownSeatCalls, config.WITHDRAWERS, withdrawerKey);
+  const vaultDepositorRoles = seatRoles(ownSeatCalls, config.VAULT_DEPOSITORS, vaultDepositorKey);
   /** The house maker's markets, the bots of their own seats each on one, in turn. */
   const marketOfBot = (at: number): number => {
     const marketIds = programMakerConfigOf(config).markets.map(({ marketId }) => marketId);
@@ -569,20 +566,18 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       : undefined,
     exitTraders:
       exitCalls && exitTraderRoles.length > 0
-        ? async () => {
-            const marketIds = programMakerConfigOf(config).markets.map(({ marketId }) => marketId);
-            return Promise.all(
+        ? () =>
+            Promise.all(
               exitTraderRoles.map(async ({ key }, at) => ({
                 key,
                 chain: new NextLayoutExits(
                   await connected().programTrader(key),
                   exitCalls,
-                  marketIds[at % marketIds.length]!,
+                  marketOfBot(at),
                 ),
                 count: (counter: ExitCounter, by: number) => data.stats.recordExits(counter, by),
               })),
-            );
-          }
+            )
         : undefined,
     isolatedTraders:
       ownSeatCalls && isolatedTraderRoles.length > 0

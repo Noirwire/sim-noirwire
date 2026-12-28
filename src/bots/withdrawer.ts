@@ -1,14 +1,13 @@
 import { absBigInt, maxBigInt, minBigInt } from "../engine/money.js";
-import { placeWithFollowUps } from "../engine/venue-orders.js";
-import type { SeededRandom } from "./rng.js";
 import {
   type TakerMarket,
   type TakerOrder,
   type TakerPlaced,
   flowOf,
   smallOrderSize,
-  worstPrice,
+  takeWithFollowUps,
 } from "./taker-order.js";
+import { type TraderOptions, type TraderReporter, reporterOf } from "./trader-report.js";
 
 export interface WithdrawerMarket extends TakerMarket {
   fundingIndex: bigint;
@@ -49,14 +48,6 @@ export type WithdrawerCounter =
   | "profitWaitRefused"
   | "profitWaitPassed"
   | "invariantFailures";
-
-interface WithdrawerOptions {
-  name: string;
-  random: SeededRandom;
-  count(counter: WithdrawerCounter, by: number): void;
-  /** One line worth a look: each invariant failure, and each call the program refused. */
-  report(line: string): void;
-}
 
 type Step = "deposit" | "open" | "close" | "withdrawPart" | "probe" | "withdrawAll";
 
@@ -108,11 +99,14 @@ export class Withdrawer {
   /** False after a round that failed: what the program holds is then unknown, and is read again without a check. */
   private inStep = false;
   private walletNoted = false;
+  private readonly reporter: TraderReporter;
 
   constructor(
     private readonly chain: WithdrawerChain,
-    private readonly options: WithdrawerOptions,
-  ) {}
+    private readonly options: TraderOptions<WithdrawerCounter>,
+  ) {
+    this.reporter = reporterOf(options);
+  }
 
   /** One round: the seat and the wallet read back and checked, then one step of the cycle. */
   async tick(): Promise<void> {
@@ -154,7 +148,6 @@ export class Withdrawer {
         return this.open(market);
       case "close":
         if (reading.base !== 0n) return this.close(market, reading.base);
-        this.step = "withdrawPart";
         return this.withdrawPart(reading);
       case "withdrawPart":
         return this.withdrawPart(reading);
@@ -197,19 +190,8 @@ export class Withdrawer {
       failures.push(`the wallet holds ${reading.wallet}, and the model ${this.wallet}`);
     }
     if (this.fundingMoved) this.ledger = null;
-    this.fail(failures);
+    this.reporter.fail(failures);
     this.adopt(reading);
-  }
-
-  private fail(failures: string[]): void {
-    this.options.count("invariantFailures", failures.length);
-    for (const failure of failures) {
-      this.options.report(`INVARIANT FAILED ${this.options.name}: ${failure}`);
-    }
-  }
-
-  private refused(what: string, why: string): void {
-    this.options.report(`${this.options.name}: the program refused to ${what}: ${why}`);
   }
 
   /** Pays the wallet back in, or tops up from the faucet when the two together no longer cover a small order. */
@@ -220,7 +202,9 @@ export class Withdrawer {
     }
     if (wallet < 1n) return;
     const deposited = await this.chain.deposit(wallet);
-    if ("refused" in deposited) return this.refused(`deposit ${wallet}`, deposited.refused);
+    if ("refused" in deposited) {
+      return this.reporter.refused(`deposit ${wallet}`, deposited.refused);
+    }
     this.principal = principalAfterDeposit(this.principal, reading.collateral, wallet);
     if (this.ledger !== null) this.ledger += wallet;
     if (this.wallet !== null) this.wallet -= wallet;
@@ -242,20 +226,11 @@ export class Withdrawer {
     if (market.mark <= 0n) return;
     const side = this.options.random.nextBool() ? "buy" : "sell";
     this.fundingAt = market.fundingIndex;
-    const { filled } = await placeWithFollowUps(
-      smallOrderSize(market),
-      async (lots) =>
-        this.filled(
-          await this.chain.place({
-            side,
-            price: worstPrice(market, side),
-            size: lots,
-            reduceOnly: false,
-          }),
-          side,
-          "open a position",
-        ),
-      (placed) => placed,
+    const filled = await takeWithFollowUps(
+      this.chain,
+      market,
+      { side, size: smallOrderSize(market), reduceOnly: false },
+      (placed) => this.filled(placed, side, "open a position"),
     );
     if (filled > 0n) this.options.count("traded", 1);
     else this.fundingAt = null;
@@ -268,28 +243,17 @@ export class Withdrawer {
 
   private async closeLots(market: WithdrawerMarket, position: bigint): Promise<bigint> {
     const side = position > 0n ? "sell" : "buy";
-    const { filled } = await placeWithFollowUps(
-      absBigInt(position),
-      async (lots) =>
-        this.filled(
-          await this.chain.place({
-            side,
-            price: worstPrice(market, side),
-            size: lots,
-            reduceOnly: true,
-          }),
-          side,
-          "close the position",
-        ),
-      (placed) => placed,
+    return takeWithFollowUps(
+      this.chain,
+      market,
+      { side, size: absBigInt(position), reduceOnly: true },
+      (placed) => this.filled(placed, side, "close the position"),
     );
-    return filled;
   }
 
-  private filled(placed: TakerPlaced, side: "buy" | "sell", what: string): TakerPlaced {
-    if (placed.refused) this.refused(what, placed.refused);
+  private filled(placed: TakerPlaced, side: "buy" | "sell", what: string): void {
+    if (placed.refused) this.reporter.refused(what, placed.refused);
     if (this.ledger !== null) this.ledger += flowOf(placed, side);
-    return placed;
   }
 
   /** What the profit wait lets out now: the principal, or collateral when that is less; null when it does not wait or the principal is unknown. */
@@ -354,7 +318,7 @@ export class Withdrawer {
     if (taken !== amount) {
       failures.push(`asked to withdraw ${amount}, and collateral fell by ${taken}`);
     }
-    this.fail(failures);
+    this.reporter.fail(failures);
     this.principal = principalAfterWithdrawal(this.principal, after.collateral + amount, amount);
     this.options.count("withdrawn", 1);
     this.adopt(after);
@@ -370,15 +334,15 @@ export class Withdrawer {
     if (expected === "held" && outcome.profitWaiting) {
       this.options.count("profitWaitRefused", 1);
     } else if (expected === "held") {
-      this.fail([
+      this.reporter.fail([
         `a withdrawal of ${amount}, above the ${held} paid in while profit waits, was refused with ${outcome.refused}, not by the profit wait`,
       ]);
     } else if (expected === "passes" && outcome.profitWaiting) {
-      this.fail([
+      this.reporter.fail([
         `a withdrawal of ${amount}, at or below the ${held} paid in, was held back by the profit wait`,
       ]);
     } else {
-      this.refused(`withdraw ${amount}`, outcome.refused);
+      this.reporter.refused(`withdraw ${amount}`, outcome.refused);
     }
   }
 }

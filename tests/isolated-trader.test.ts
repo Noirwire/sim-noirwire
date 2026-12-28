@@ -10,6 +10,7 @@ import {
 } from "../src/bots/isolated-trader.js";
 import { SeededRandom } from "../src/bots/rng.js";
 import type { TakerOrder, TakerPlaced } from "../src/bots/taker-order.js";
+import { absBigInt } from "../src/engine/money.js";
 
 const TICK = 10n;
 const START_MARK = 100_000n;
@@ -18,7 +19,6 @@ const FEE_BPS = 5n;
 const BPS = 10_000n;
 const NAME = "bot:isolated:0";
 
-const absolute = (value: bigint): bigint => (value < 0n ? -value : value);
 const floorDiv = (a: bigint, b: bigint): bigint =>
   a / b - (a % b !== 0n && a < 0n !== b < 0n ? 1n : 0n);
 
@@ -59,7 +59,7 @@ class FakeIsolatedChain implements IsolatedChain {
 
   removable(): bigint {
     if (this.cash <= 0n) return 0n;
-    const lots = absolute(this.base);
+    const lots = absBigInt(this.base);
     if (lots === 0n) return this.cash;
     const equity = this.cash + this.base * this.mark + this.quote;
     const room = floorDiv(BPS * equity - lots * this.mark * BigInt(IM_BPS), BPS);
@@ -123,7 +123,7 @@ class FakeIsolatedChain implements IsolatedChain {
   async place(order: TakerOrder): Promise<TakerPlaced> {
     this.orders.push(order);
     this.settleFunding();
-    const most = order.reduceOnly ? absolute(this.base) : order.size;
+    const most = order.reduceOnly ? absBigInt(this.base) : order.size;
     const filled = most < order.size ? most : order.size;
     if (filled === 0n) return { filled: 0n, notional: 0n, fee: 0n, cut: false };
     const notional = filled * this.mark;
@@ -174,9 +174,8 @@ const run = async (
   trader: IsolatedTrader,
   chain: FakeIsolatedChain,
   rounds: number,
-  seed = 3,
 ): Promise<void> => {
-  const random = new SeededRandom(seed);
+  const random = new SeededRandom(3);
   for (let round = 0; round < rounds; round += 1) {
     await trader.tick();
     chain.mark = START_MARK + BigInt(random.nextInt(-60, 60)) * TICK;

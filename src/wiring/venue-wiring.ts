@@ -35,7 +35,7 @@ export interface HouseProgram {
 }
 
 /** One exit trader's seat, opened and funded, on the market it trades. */
-export interface ExitTraderSeat {
+interface ExitTraderSeat {
   key: TraderKey;
   chain: ExitChain;
   /** Adds to the public counters. */
@@ -43,21 +43,21 @@ export interface ExitTraderSeat {
 }
 
 /** One isolated trader's seat, opened and funded, on the market it holds in isolated margin. */
-export interface IsolatedTraderSeat {
+interface IsolatedTraderSeat {
   key: TraderKey;
   chain: IsolatedChain;
   count(counter: IsolatedCounter, by: number): void;
 }
 
 /** One withdrawer's seat, opened and funded, on the market it trades. */
-export interface WithdrawerSeat {
+interface WithdrawerSeat {
   key: TraderKey;
   chain: WithdrawerChain;
   count(counter: WithdrawerCounter, by: number): void;
 }
 
 /** One vault depositor's seat, opened and funded, and the owner key the vault knows it by. */
-export interface VaultDepositorSeat {
+interface VaultDepositorSeat {
   key: TraderKey;
   owner: string;
   chain: VaultChain;

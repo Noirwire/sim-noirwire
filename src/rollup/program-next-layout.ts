@@ -63,12 +63,7 @@ import {
   type VaultState,
 } from "@noirwire/orderbook";
 import type { ExitListing, ExitOrder, ExitReplaced } from "../bots/exit-book.js";
-import type {
-  ExitChain,
-  ExitMarket,
-  ExitTraderOrder,
-  ExitTraderPlaced,
-} from "../bots/exit-trader.js";
+import type { ExitChain, ExitTraderOrder, ExitTraderPlaced } from "../bots/exit-trader.js";
 import type {
   BucketMoved,
   IsolatedChain,
@@ -76,7 +71,7 @@ import type {
   IsolatedSeat,
   ModeSwitched,
 } from "../bots/isolated-trader.js";
-import type { TakerOrder, TakerPlaced } from "../bots/taker-order.js";
+import type { TakerMarket, TakerOrder, TakerPlaced } from "../bots/taker-order.js";
 import type {
   VaultCalled,
   VaultChain,
@@ -104,6 +99,7 @@ import { executed } from "./chain-types.js";
 import {
   type CustodyTokenRef,
   NO_ROOT_RECORD_ERROR,
+  custodyTokenOf,
   isWindingDown,
   newOrderSecret,
   type ProgramTrader,
@@ -631,17 +627,10 @@ export class NextLayoutExits implements ExitChain {
     private readonly marketId: number,
   ) {}
 
-  async market(): Promise<ExitMarket> {
+  async market(): Promise<TakerMarket> {
     const { marketId } = this;
-    const row = (await rowsOf(this.trader, [marketId], this.calls)).rows.get(marketId);
-    if (!row) throw new Error(`market ${marketId} has no risk row`);
-    const params = await marketParamsOf(this.trader, this.calls.addresses, marketId);
-    return {
-      mark: row.mark,
-      tick: params.tick,
-      minSize: params.minSize,
-      minNotional: params.minNotional,
-    };
+    const row = rowOf(await rowsOf(this.trader, [marketId], this.calls), marketId);
+    return takerMarketOf(this.trader, this.calls.addresses, marketId, row);
   }
 
   async place(order: ExitTraderOrder): Promise<ExitTraderPlaced> {
@@ -756,6 +745,17 @@ const rowOf = (rows: Rows, marketId: number): RiskRow => {
   return row;
 };
 
+/** The market as a taker sizes and prices its orders: the row's mark and the market's own tick and minimums. */
+const takerMarketOf = async (
+  trader: ProgramTrader,
+  addresses: Instructions["addresses"],
+  marketId: number,
+  row: RiskRow,
+): Promise<TakerMarket> => {
+  const { tick, minSize, minNotional } = await marketParamsOf(trader, addresses, marketId);
+  return { mark: row.mark, tick, minSize, minNotional };
+};
+
 /**
  * Whether the profit wait holds back a withdrawal above the principal now, and still will a minute
  * from now, as the root record and the perpetual markets' rows show it: while any market records a
@@ -789,12 +789,8 @@ export class NextLayoutIsolated implements IsolatedChain {
     const { marketId } = this;
     const rows = await rowsOf(this.trader, [marketId], this.calls);
     const row = rowOf(rows, marketId);
-    const params = await marketParamsOf(this.trader, this.calls.addresses, marketId);
     return {
-      mark: row.mark,
-      tick: params.tick,
-      minSize: params.minSize,
-      minNotional: params.minNotional,
+      ...(await takerMarketOf(this.trader, this.calls.addresses, marketId, row)),
       imBps: row.imBps,
       fundingIndex: row.fundingIndex,
       isolatedOpen: gatesOpen(rows.root, ISOLATED_MARGIN | NEW_CLAIMS | CORE4),
@@ -877,19 +873,15 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
     /** Tops the seat's collateral up from the faucet. */
     readonly topUp: () => Promise<void>,
   ) {
-    this.token = { mint: new PublicKey(token.mint), custodyNonce: BigInt(token.custodyNonce) };
+    this.token = custodyTokenOf(token);
     this.wallet = associatedTokenAddress(new PublicKey(trader.address), this.token.mint);
   }
 
   async market(): Promise<WithdrawerMarket> {
     const { marketId } = this;
     const row = rowOf(await rowsOf(this.trader, [marketId], this.calls), marketId);
-    const params = await marketParamsOf(this.trader, this.calls.addresses, marketId);
     return {
-      mark: row.mark,
-      tick: params.tick,
-      minSize: params.minSize,
-      minNotional: params.minNotional,
+      ...(await takerMarketOf(this.trader, this.calls.addresses, marketId, row)),
       fundingIndex: row.fundingIndex,
     };
   }

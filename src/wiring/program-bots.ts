@@ -70,43 +70,34 @@ export const openProgramBots = async (
   );
 
   const report = (line: string) => problems.onError(line, null);
-  const exitTraders = ((await wiring.exitTraders?.()) ?? []).map((seat, at) => ({
-    key: seat.key,
-    trader: new ExitTrader(seat.chain, {
-      name: seat.key,
-      random: new SeededRandom(at + 1),
-      count: seat.count,
-      report,
-    }),
-  }));
-  const isolatedTraders = ((await wiring.isolatedTraders?.()) ?? []).map((seat, at) => ({
-    key: seat.key,
-    trader: new IsolatedTrader(seat.chain, {
-      name: seat.key,
-      random: new SeededRandom(at + 1),
-      count: seat.count,
-      report,
-    }),
-  }));
-  const withdrawers = ((await wiring.withdrawers?.()) ?? []).map((seat, at) => ({
-    key: seat.key,
-    trader: new Withdrawer(seat.chain, {
-      name: seat.key,
-      random: new SeededRandom(at + 1),
-      count: seat.count,
-      report,
-    }),
-  }));
-  const vaultDepositors = ((await wiring.vaultDepositors?.()) ?? []).map((seat, at) => ({
-    key: seat.key,
-    trader: new VaultDepositor(seat.chain, {
-      name: seat.key,
-      owner: seat.owner,
-      random: new SeededRandom(at + 1),
-      count: seat.count,
-      report,
-    }),
-  }));
+  const botsOf = <Seat extends { key: string }, Trader>(
+    seats: Seat[] | undefined,
+    build: (
+      seat: Seat,
+      shared: { name: string; random: SeededRandom; report: typeof report },
+    ) => Trader,
+  ) =>
+    (seats ?? []).map((seat, at) => ({
+      key: seat.key,
+      trader: build(seat, { name: seat.key, random: new SeededRandom(at + 1), report }),
+    }));
+  const exitTraders = botsOf(
+    await wiring.exitTraders?.(),
+    (seat, shared) => new ExitTrader(seat.chain, { ...shared, count: seat.count }),
+  );
+  const isolatedTraders = botsOf(
+    await wiring.isolatedTraders?.(),
+    (seat, shared) => new IsolatedTrader(seat.chain, { ...shared, count: seat.count }),
+  );
+  const withdrawers = botsOf(
+    await wiring.withdrawers?.(),
+    (seat, shared) => new Withdrawer(seat.chain, { ...shared, count: seat.count }),
+  );
+  const vaultDepositors = botsOf(
+    await wiring.vaultDepositors?.(),
+    (seat, shared) =>
+      new VaultDepositor(seat.chain, { ...shared, owner: seat.owner, count: seat.count }),
+  );
   const loopsOf = (
     intervalMs: number,
     bots: { key: string; trader: { tick(): Promise<void> } }[],

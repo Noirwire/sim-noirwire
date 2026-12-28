@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SeededRandom } from "../src/bots/rng.js";
 import type { TakerOrder, TakerPlaced } from "../src/bots/taker-order.js";
+import { absBigInt, minBigInt } from "../src/engine/money.js";
 import {
   type Deposited,
   type WithdrawerChain,
@@ -17,9 +18,6 @@ const FEE_BPS = 5n;
 const BPS = 10_000n;
 const TOP_UP = 500_000_000n;
 const NAME = "bot:withdrawer:0";
-
-const absolute = (value: bigint): bigint => (value < 0n ? -value : value);
-const lesser = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 /**
  * One seat in cross margin with a wallet beside it, that keeps the seat's principal the way the
@@ -75,7 +73,8 @@ class FakeWithdrawerChain implements WithdrawerChain {
       return { refused: "InsufficientFunds (6022)" };
     }
     this.wallet -= amount;
-    this.principal = lesser(this.principal, this.collateral > 0n ? this.collateral : 0n) + amount;
+    this.principal =
+      minBigInt(this.principal, this.collateral > 0n ? this.collateral : 0n) + amount;
     this.collateral += amount;
     return { landed: true };
   }
@@ -84,21 +83,21 @@ class FakeWithdrawerChain implements WithdrawerChain {
     this.topUps += 1;
     if (this.collateral >= TOP_UP) return;
     const paid = TOP_UP - this.collateral;
-    this.principal = lesser(this.principal, this.collateral > 0n ? this.collateral : 0n) + paid;
+    this.principal = minBigInt(this.principal, this.collateral > 0n ? this.collateral : 0n) + paid;
     this.collateral = TOP_UP;
   }
 
   async withdraw(amount: bigint): Promise<Withdrawn> {
     this.withdrawals.push(amount);
     if (this.profitWaits && !this.holdsNothing) {
-      if (this.holdsEverything || amount > lesser(this.principal, this.collateral)) {
+      if (this.holdsEverything || amount > minBigInt(this.principal, this.collateral)) {
         return { refused: "ProfitWaiting (6311)", profitWaiting: true };
       }
     }
     if (amount > this.collateral) {
       return { refused: "InsufficientCollateral (6020)", profitWaiting: false };
     }
-    const left = lesser(this.principal, this.collateral) - amount;
+    const left = minBigInt(this.principal, this.collateral) - amount;
     this.principal = left > 0n ? left : 0n;
     this.collateral -= amount;
     this.wallet = (this.wallet ?? 0n) + amount - this.shortBy;
@@ -107,7 +106,7 @@ class FakeWithdrawerChain implements WithdrawerChain {
 
   async place(order: TakerOrder): Promise<TakerPlaced> {
     this.orders.push(order);
-    const most = order.reduceOnly ? absolute(this.base) : order.size;
+    const most = order.reduceOnly ? absBigInt(this.base) : order.size;
     const filled = most < order.size ? most : order.size;
     if (filled === 0n) return { filled: 0n, notional: 0n, fee: 0n, cut: false };
     const notional = filled * this.mark;

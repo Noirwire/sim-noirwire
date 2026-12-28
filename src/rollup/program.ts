@@ -151,7 +151,7 @@ interface KeyedClient {
 }
 
 /** What became of a call the owner signed: it ran, or the program refused it with this error number. */
-export type OwnerCalled = { ran: true } | { refused: number | null };
+type OwnerCalled = { ran: true } | { refused: number | null };
 
 const sideOf = (code: number): ChainSide => (code === SIDE.bid ? "buy" : "sell");
 const sideCode = (side: ChainSide): number => (side === "buy" ? SIDE.bid : SIDE.ask);
@@ -451,7 +451,7 @@ export interface CustodyTokenRef {
   custodyNonce: string;
 }
 
-const custodyTokenOf = ({ mint, custodyNonce }: CustodyTokenRef) => ({
+export const custodyTokenOf = ({ mint, custodyNonce }: CustodyTokenRef) => ({
   mint: new PublicKey(mint),
   custodyNonce: BigInt(custodyNonce),
 });
@@ -1338,9 +1338,10 @@ export class ProgramTrader {
   ): Promise<OrderResult> {
     return this.run(async (client) => {
       const keyed = (client as unknown as KeyedClient).keyed.bind(client);
-      const result = await this.resultOf(keyed(kind, marketId, build, false));
-      if (result === null) throw new Error(`the call of result kind ${kind} never ran`);
-      return result;
+      return this.exitResultOf(
+        keyed(kind, marketId, build, false),
+        `the call of result kind ${kind}`,
+      );
     });
   }
 

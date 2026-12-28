@@ -1,5 +1,6 @@
 import {
   BPS_PER_WHOLE,
+  absBigInt,
   ceilDiv,
   maxBigInt,
   roundDownToStep,
@@ -18,23 +19,11 @@ import {
   type InvariantFailure,
   type ListedExit,
 } from "./exit-book.js";
-import type { SeededRandom } from "./rng.js";
+import { type TakerMarket, type TakerOrder, withSizeRoom, worstPrice } from "./taker-order.js";
+import { type TraderOptions, type TraderReporter, reporterOf } from "./trader-report.js";
 
-/** A market as the trader sizes its orders and places its triggers, in the program's units. */
-export interface ExitMarket {
-  mark: bigint;
-  tick: bigint;
-  minSize: bigint;
-  minNotional: bigint;
-}
-
-/** An order that fills what it can at once and keeps nothing resting. */
-export interface ExitTraderOrder {
-  side: "buy" | "sell";
-  /** The worst price it fills at. */
-  price: bigint;
-  size: bigint;
-  reduceOnly: boolean;
+/** A taker's order with the exits it carries. */
+export interface ExitTraderOrder extends TakerOrder {
   exits: ExitOrder[];
 }
 
@@ -50,7 +39,7 @@ export interface ExitTraderPlaced {
 
 /** One market of one seat, as the exit trader reaches it. A call that never ran throws. */
 export interface ExitChain {
-  market(): Promise<ExitMarket>;
+  market(): Promise<TakerMarket>;
   place(order: ExitTraderOrder): Promise<ExitTraderPlaced>;
   list(): Promise<ExitListing>;
   replace(handle: bigint, exit: ExitOrder): Promise<ExitReplaced>;
@@ -63,23 +52,11 @@ export interface ExitChain {
 export type ExitCounter =
   "set" | "replaced" | "cancelled" | "fired" | "listed" | "invariantFailures";
 
-interface ExitTraderOptions {
-  name: string;
-  random: SeededRandom;
-  count(counter: ExitCounter, by: number): void;
-  /** One line worth a look: each invariant failure, and each exit the program refused. */
-  report(line: string): void;
-}
-
 const SHARES_BPS = [1_000, 2_000, 2_500, 5_000];
 const NEAR_BPS = { least: 10, most: 30 };
 const FAR_BPS = { least: 500, most: 1_000 };
 const NEAR_CHANCE = 0.4;
 const WHOLE_CHANCE = 0.25;
-/** How far past the mark the trader's own orders may fill. */
-const WORST_PRICE_BPS = 100n;
-/** Room over the market's minimum in every exit's size, so a trigger moved later still closes enough. */
-const SIZE_ROOM_PERCENT = 125n;
 
 const describeFailure = (failure: InvariantFailure): string => {
   switch (failure.kind) {
@@ -105,11 +82,14 @@ export class ExitTrader {
   private started = false;
   /** False after a round that failed: what the program holds is then unknown, and is read again without a check. */
   private inStep = false;
+  private readonly reporter: TraderReporter;
 
   constructor(
     private readonly chain: ExitChain,
-    private readonly options: ExitTraderOptions,
-  ) {}
+    private readonly options: TraderOptions<ExitCounter>,
+  ) {
+    this.reporter = reporterOf(options);
+  }
 
   /** One round: the exits read back and checked, then one action. */
   async tick(): Promise<void> {
@@ -131,7 +111,7 @@ export class ExitTrader {
     }
   }
 
-  private async act(market: ExitMarket): Promise<void> {
+  private async act(market: TakerMarket): Promise<void> {
     const { random } = this.options;
     const { position } = this.book;
     if (position === 0n) return this.open(market);
@@ -153,13 +133,13 @@ export class ExitTrader {
     this.inStep = true;
   }
 
-  private async open(market: ExitMarket): Promise<void> {
+  private async open(market: TakerMarket): Promise<void> {
     if (market.mark <= 0n) return;
     const { random } = this.options;
     const side = random.nextBool() ? "buy" : "sell";
     const long = side === "buy";
     const exits = this.planExits(market, long);
-    const tries: ExitTraderPlaced[] = [];
+    let first: ExitTraderPlaced | undefined;
     const { filled } = await placeWithFollowUps(
       this.sizeFor(market, exits),
       async (size) => {
@@ -168,16 +148,15 @@ export class ExitTrader {
           price: worstPrice(market, side),
           size,
           reduceOnly: false,
-          exits: tries.length === 0 ? exits : [],
+          exits: first === undefined ? exits : [],
         });
-        tries.push(placed);
+        first ??= placed;
         return placed;
       },
       (placed) => placed,
     );
     this.book.moved(long ? filled : -filled);
-    const [first] = tries;
-    if (first?.refused) this.refused(`open with ${exits.length} exits`, first.refused);
+    if (first?.refused) this.reporter.refused(`open with ${exits.length} exits`, first.refused);
     const sets = first?.exits;
     if (sets?.length !== exits.length) {
       this.book.adopt(await this.list());
@@ -185,7 +164,7 @@ export class ExitTrader {
     }
     const kept = sets.flatMap((set, at) => {
       const exit = exits[at]!;
-      if (set.refused) this.refused(`set ${exit.kind} at ${exit.trigger}`, set.refused);
+      if (set.refused) this.reporter.refused(`set ${exit.kind} at ${exit.trigger}`, set.refused);
       return set.handle === null
         ? []
         : [{ handle: set.handle, kind: exit.kind, trigger: exit.trigger }];
@@ -196,7 +175,7 @@ export class ExitTrader {
   }
 
   /** Takes back every exit, then closes the position with orders that only reduce it. */
-  private async close(market: ExitMarket): Promise<void> {
+  private async close(market: TakerMarket): Promise<void> {
     this.options.count("cancelled", await this.chain.cancelAll());
     this.book.cancelledAll();
     await this.listAndCheck(market.mark);
@@ -206,10 +185,10 @@ export class ExitTrader {
     await this.listAndCheck(market.mark);
   }
 
-  private async closeLots(market: ExitMarket, position: bigint): Promise<void> {
+  private async closeLots(market: TakerMarket, position: bigint): Promise<void> {
     const side = position > 0n ? "sell" : "buy";
     const { filled } = await placeWithFollowUps(
-      position > 0n ? position : -position,
+      absBigInt(position),
       (size) =>
         this.chain.place({
           side,
@@ -224,7 +203,7 @@ export class ExitTrader {
   }
 
   /** Moves the exit's trigger, keeping what it closes: the whole position, or the lots it has left. */
-  private async replace(market: ExitMarket, exit: ListedExit): Promise<void> {
+  private async replace(market: TakerMarket, exit: ListedExit): Promise<void> {
     const whole = exit.whole || exit.shareBps >= 10_000;
     const lots = entitledLots(exit) - exit.executed;
     if (!whole && lots < 1) return;
@@ -236,7 +215,7 @@ export class ExitTrader {
     };
     const replaced = await this.chain.replace(exit.handle, next);
     if ("refused" in replaced) {
-      this.refused(`replace exit ${exit.handle}`, replaced.refused);
+      this.reporter.refused(`replace exit ${exit.handle}`, replaced.refused);
     } else {
       this.book.replaced(exit.handle, {
         handle: replaced.handle,
@@ -248,7 +227,7 @@ export class ExitTrader {
     await this.listAndCheck(market.mark);
   }
 
-  private async cancelOne(market: ExitMarket, exit: ListedExit): Promise<void> {
+  private async cancelOne(market: TakerMarket, exit: ListedExit): Promise<void> {
     if (await this.chain.cancel(exit.handle)) {
       this.book.cancelled(exit.handle);
       this.options.count("cancelled", 1);
@@ -269,14 +248,7 @@ export class ExitTrader {
   private check(listing: ExitListing, mark: bigint): void {
     const { failures, fired } = this.book.check(listing, mark);
     this.options.count("fired", fired);
-    this.options.count("invariantFailures", failures.length);
-    for (const failure of failures) {
-      this.options.report(`INVARIANT FAILED ${this.options.name}: ${describeFailure(failure)}`);
-    }
-  }
-
-  private refused(what: string, why: string): void {
-    this.options.report(`${this.options.name}: the program refused to ${what}: ${why}`);
+    this.reporter.fail(failures.map(describeFailure));
   }
 
   /**
@@ -284,7 +256,7 @@ export class ExitTrader {
    * the mark so they fire and some far from it. The take profits' shares never add up to more than
    * the whole, a whole one counting as all of it; stop losses stand each on its own.
    */
-  private planExits(market: ExitMarket, long: boolean): ExitOrder[] {
+  private planExits(market: TakerMarket, long: boolean): ExitOrder[] {
     const { random } = this.options;
     let takeProfitLeft = 10_000;
     return Array.from({ length: random.nextInt(1, EXIT_LIMIT) }, () => {
@@ -306,7 +278,7 @@ export class ExitTrader {
   }
 
   /** A trigger on the market's tick, rounded away from the mark and at least a tick from it. */
-  private triggerFor(market: ExitMarket, kind: ExitKind, long: boolean): bigint {
+  private triggerFor(market: TakerMarket, kind: ExitKind, long: boolean): bigint {
     const { random } = this.options;
     const band = random.next() < NEAR_CHANCE ? NEAR_BPS : FAR_BPS;
     const bps = BigInt(random.nextInt(band.least, band.most));
@@ -317,7 +289,7 @@ export class ExitTrader {
   }
 
   /** An order large enough that every exit it carries closes the market's minimum at its trigger, with room to spare. */
-  private sizeFor(market: ExitMarket, exits: ExitOrder[]): bigint {
+  private sizeFor(market: TakerMarket, exits: ExitOrder[]): bigint {
     const leastAt = (price: bigint): bigint =>
       maxBigInt(market.minSize, ceilDiv(market.minNotional, price));
     const least = exits.reduce((size, exit) => {
@@ -327,13 +299,6 @@ export class ExitTrader {
         : ceilDiv(atTrigger * BPS_PER_WHOLE, BigInt(exit.shareBps ?? 10_000));
       return maxBigInt(size, needs);
     }, leastAt(market.mark));
-    return ceilDiv(least * SIZE_ROOM_PERCENT, 100n);
+    return withSizeRoom(least);
   }
 }
-
-const worstPrice = (market: ExitMarket, side: "buy" | "sell"): bigint => {
-  const buying = side === "buy";
-  const bps = buying ? BPS_PER_WHOLE + WORST_PRICE_BPS : BPS_PER_WHOLE - WORST_PRICE_BPS;
-  const price = (market.mark * bps) / BPS_PER_WHOLE;
-  return buying ? roundUpToStep(price, market.tick) : roundDownToStep(price, market.tick);
-};

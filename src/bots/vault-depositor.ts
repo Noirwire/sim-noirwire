@@ -1,5 +1,5 @@
 import { maxBigInt } from "../engine/money.js";
-import type { SeededRandom } from "./rng.js";
+import { type TraderOptions, type TraderReporter, reporterOf } from "./trader-report.js";
 
 /** One holder's place in the vault: its free shares, what waits for the close, and what it is owed. */
 export interface VaultEntryReading {
@@ -47,14 +47,9 @@ export interface VaultChain {
 
 export type VaultCounter = "requested" | "closed" | "settled" | "claimed" | "invariantFailures";
 
-interface VaultDepositorOptions {
-  name: string;
+interface VaultDepositorOptions extends TraderOptions<VaultCounter> {
   /** The owner key of the holder's seat, as the admin allows it. */
   owner: string;
-  random: SeededRandom;
-  count(counter: VaultCounter, by: number): void;
-  /** One line worth a look: each invariant failure, each refusal, and each wait. */
-  report(line: string): void;
 }
 
 const DEPOSIT_PERCENT = { least: 5, most: 15 };
@@ -75,11 +70,14 @@ export class VaultDepositor {
   private closedNoted = false;
   private doorNoted = false;
   private shortNoted = false;
+  private readonly reporter: TraderReporter;
 
   constructor(
     private readonly chain: VaultChain,
     private readonly options: VaultDepositorOptions,
-  ) {}
+  ) {
+    this.reporter = reporterOf(options);
+  }
 
   /** One round: any close since the last round checked, then one call. */
   async tick(): Promise<void> {
@@ -99,17 +97,6 @@ export class VaultDepositor {
     if (this.closedNoted) return;
     this.closedNoted = true;
     this.options.report(`${this.options.name}: ${why}, so the depositor waits`);
-  }
-
-  private fail(failures: string[]): void {
-    this.options.count("invariantFailures", failures.length);
-    for (const failure of failures) {
-      this.options.report(`INVARIANT FAILED ${this.options.name}: ${failure}`);
-    }
-  }
-
-  private refused(what: string, why: string): void {
-    this.options.report(`${this.options.name}: the program refused to ${what}: ${why}`);
   }
 
   private async requestDeposit(reading: VaultReading): Promise<void> {
@@ -138,7 +125,9 @@ export class VaultDepositor {
     }
     this.shortNoted = false;
     const called = await this.chain.requestDeposit(amount);
-    if ("refused" in called) return this.refused(`take a deposit of ${amount}`, called.refused);
+    if ("refused" in called) {
+      return this.reporter.refused(`take a deposit of ${amount}`, called.refused);
+    }
     this.options.count("requested", 1);
     this.waiting = await this.chain.read();
   }
@@ -148,7 +137,7 @@ export class VaultDepositor {
     const asked = this.options.random.nextBool() ? shares : maxBigInt(1n, shares / 2n);
     const called = await this.chain.requestWithdraw(asked);
     if ("refused" in called) {
-      return this.refused(`take a withdrawal of ${asked} shares`, called.refused);
+      return this.reporter.refused(`take a withdrawal of ${asked} shares`, called.refused);
     }
     this.options.count("requested", 1);
     this.waiting = await this.chain.read();
@@ -159,7 +148,7 @@ export class VaultDepositor {
     const called = await this.chain.closeEpoch();
     const after = await this.chain.read();
     if ("refused" in called && after.epoch === reading.epoch) {
-      return this.refused(`close epoch ${reading.epoch}`, called.refused);
+      return this.reporter.refused(`close epoch ${reading.epoch}`, called.refused);
     }
     if (!("refused" in called)) this.options.count("closed", 1);
     this.settledSince(after);
@@ -213,14 +202,16 @@ export class VaultDepositor {
         );
       }
     }
-    this.fail(failures);
+    this.reporter.fail(failures);
   }
 
   /** Claims what is owed, checks it moved onto the seat once, and asks again to make sure nothing is left. */
   private async claim(reading: VaultReading): Promise<void> {
     const owed = reading.entry.claim;
     const called = await this.chain.claim();
-    if ("refused" in called) return this.refused(`pay the claim of ${owed}`, called.refused);
+    if ("refused" in called) {
+      return this.reporter.refused(`pay the claim of ${owed}`, called.refused);
+    }
     this.options.count("claimed", 1);
     const after = await this.chain.read();
     const failures: string[] = [];
@@ -235,8 +226,8 @@ export class VaultDepositor {
     if (!("refused" in again)) {
       failures.push(`a second claim right after the claim of ${owed} landed: it was claimed twice`);
     } else if (!again.nothingPending) {
-      this.refused("answer a second claim with nothing pending", again.refused);
+      this.reporter.refused("answer a second claim with nothing pending", again.refused);
     }
-    this.fail(failures);
+    this.reporter.fail(failures);
   }
 }
