@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { exitTraderKey, houseSeatTraderKey } from "../src/bots/bot-traders.js";
+import {
+  exitTraderKey,
+  houseSeatTraderKey,
+  isolatedTraderKey,
+  vaultDepositorKey,
+  withdrawerKey,
+} from "../src/bots/bot-traders.js";
 import type { ListedExit } from "../src/bots/exit-book.js";
 import type { ExitChain, ExitCounter } from "../src/bots/exit-trader.js";
+import type { IsolatedChain } from "../src/bots/isolated-trader.js";
+import type { VaultChain } from "../src/bots/vault-depositor.js";
+import type { WithdrawerChain } from "../src/bots/withdrawer.js";
 import { loadConfig } from "../src/config/config.js";
 import { MARKETS } from "../src/engine/markets.js";
 import type {
@@ -235,6 +244,134 @@ describe("the exit traders beside the house maker", () => {
       ),
     ).rejects.toThrow("EXIT_TRADERS");
   });
+});
+
+describe("the isolated traders, withdrawers and vault depositors beside the house maker", () => {
+  const market = { mark: 150n, tick: 10n, minSize: 1n, minNotional: 1n, fundingIndex: 0n };
+
+  /** An exchange whose isolated margin gate is closed: the trader waits for it. */
+  const isolatedChain = () =>
+    ({
+      market: vi.fn(async () => ({ ...market, imBps: 2_000, isolatedOpen: false })),
+      seat: vi.fn(),
+      setMode: vi.fn(),
+      move: vi.fn(),
+      place: vi.fn(),
+    }) satisfies IsolatedChain;
+
+  /** An owner with no token account for the collateral: the withdrawer waits for one. */
+  const withdrawerChain = () =>
+    ({
+      market: vi.fn(async () => market),
+      read: vi.fn(async () => ({
+        collateral: 1_000n,
+        base: 0n,
+        quote: 0n,
+        wallet: null,
+        profitWaits: false,
+      })),
+      deposit: vi.fn(),
+      topUp: vi.fn(),
+      withdraw: vi.fn(),
+      place: vi.fn(),
+    }) satisfies WithdrawerChain;
+
+  /** A vault whose switch is off: the depositor waits. */
+  const vaultChain = () =>
+    ({
+      read: vi.fn(async () => ({
+        closed: "the exchange keeps its vault gate closed",
+        admits: false,
+        epoch: 0,
+        totalShares: 0n,
+        equity: 0n,
+        priced: 0n,
+        paidOut: 0n,
+        minDeposit: 0n,
+        nextCutoff: 0,
+        nowSeconds: 0,
+        entry: { shares: 0n, pendingDeposit: 0n, pendingWithdraw: 0n, claim: 0n },
+        collateral: 0n,
+      })),
+      requestDeposit: vi.fn(),
+      requestWithdraw: vi.fn(),
+      closeEpoch: vi.fn(),
+      claim: vi.fn(),
+    }) satisfies VaultChain;
+
+  const counts = {
+    ISOLATED_TRADERS: "1",
+    ISOLATED_TRADER_INTERVAL_MS: "1000",
+    WITHDRAWERS: "1",
+    WITHDRAWER_INTERVAL_MS: "1000",
+    VAULT_DEPOSITORS: "1",
+    VAULT_DEPOSITOR_INTERVAL_MS: "1000",
+  };
+
+  it("start one loop each beside the house maker's, and each says once why it waits", async () => {
+    vi.useFakeTimers();
+    try {
+      const chains = {
+        isolated: isolatedChain(),
+        withdrawer: withdrawerChain(),
+        vault: vaultChain(),
+      };
+      const { wiring } = wiringWith(new StubChain());
+      wiring.isolatedTraders = async () => [
+        { key: isolatedTraderKey(0), chain: chains.isolated, count: () => {} },
+      ];
+      wiring.withdrawers = async () => [
+        { key: withdrawerKey(0), chain: chains.withdrawer, count: () => {} },
+      ];
+      wiring.vaultDepositors = async () => [
+        { key: vaultDepositorKey(0), owner: "Owner1111", chain: chains.vault, count: () => {} },
+      ];
+      const lines: string[] = [];
+      const bots = await openBots(loadConfig({ ...env, ...counts }), wiring, {
+        onError: (line) => lines.push(line),
+        onRecovered: () => {},
+      });
+
+      const loops = bots.start();
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(loops).toHaveLength(4);
+      expect(chains.isolated.market).toHaveBeenCalledTimes(2);
+      expect(chains.withdrawer.read).toHaveBeenCalled();
+      expect(chains.vault.read).toHaveBeenCalledTimes(2);
+      expect(lines.filter((line) => line.startsWith(isolatedTraderKey(0)))).toHaveLength(1);
+      expect(lines.filter((line) => line.startsWith(withdrawerKey(0)))).toHaveLength(1);
+      expect(lines).toContain(
+        `${vaultDepositorKey(0)}: the exchange keeps its vault gate closed, so the depositor waits`,
+      );
+      for (const loop of loops) loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("start none while their counts are 0", async () => {
+    const { wiring } = wiringWith(new StubChain());
+    const bots = await openBots(loadConfig(env), wiring, quiet);
+
+    const loops = bots.start();
+
+    expect(loops).toHaveLength(1);
+    for (const loop of loops) loop.stop();
+  });
+
+  for (const name of ["ISOLATED_TRADERS", "WITHDRAWERS", "VAULT_DEPOSITORS"]) {
+    it(`refuse ${name} without the house maker on the program layout`, async () => {
+      const { wiring } = wiringWith(new StubChain());
+      await expect(
+        openBots(
+          loadConfig({ ...env, HOUSE_MAKER_PROGRAM_LAYOUT: "0", [name]: "1" }),
+          wiring,
+          quiet,
+        ),
+      ).rejects.toThrow(`${name} runs only beside the house maker on the program layout`);
+    });
+  }
 });
 
 describe("the program layout with the per-market risk flag set", () => {

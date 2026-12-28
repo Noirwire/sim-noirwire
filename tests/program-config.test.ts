@@ -51,6 +51,57 @@ describe("the exit traders", () => {
   });
 });
 
+const ownSeatBots = [
+  {
+    what: "the isolated traders",
+    count: "ISOLATED_TRADERS",
+    pace: "ISOLATED_TRADER_INTERVAL_MS",
+    paceByDefault: 5_000,
+  },
+  {
+    what: "the withdrawers",
+    count: "WITHDRAWERS",
+    pace: "WITHDRAWER_INTERVAL_MS",
+    paceByDefault: 5_000,
+  },
+  {
+    what: "the vault depositors",
+    count: "VAULT_DEPOSITORS",
+    pace: "VAULT_DEPOSITOR_INTERVAL_MS",
+    paceByDefault: 10_000,
+  },
+] as const;
+
+for (const { what, count, pace, paceByDefault } of ownSeatBots) {
+  describe(what, () => {
+    it("are off by default", () => {
+      const config = loadConfig({});
+      expect(config[count]).toBe(0);
+      expect(config[pace]).toBe(paceByDefault);
+    });
+
+    it("are turned on with a count and a pace", () => {
+      const config = loadConfig({ [count]: "2", [pace]: "3000" });
+      expect(config[count]).toBe(2);
+      expect(config[pace]).toBe(3_000);
+    });
+
+    it("refuse a count that is not a whole number of bots", () => {
+      expect(() => loadConfig({ [count]: "-1" })).toThrow(count);
+      expect(() => loadConfig({ [count]: "1.5" })).toThrow(count);
+    });
+
+    it("never run on mainnet", () => {
+      expect(() => loadConfig({ NETWORK: "mainnet", [count]: "1" })).toThrow(
+        `${count} is set. It configures ${what}, which never runs on mainnet.`,
+      );
+      expect(() => loadConfig({ NETWORK: "mainnet", [pace]: "3000" })).toThrow(
+        `${pace} is set. It configures ${what}, which never runs on mainnet.`,
+      );
+    });
+  });
+}
+
 describe("starting the bots with the switch on", () => {
   const venue = (): MemoryVenue => new MemoryVenue({ clock: systemClock });
   const env = { VENUE: "memory", NOISE_TAKERS_ENABLED: "0", LIQUIDATOR_ENABLED: "0" };

@@ -208,6 +208,33 @@ const envSchema = z.object({
   /** How often each exit trader takes its next action. */
   EXIT_TRADER_INTERVAL_MS: positiveInt(5_000),
 
+  /**
+   * How many isolated traders run: each holds one market in isolated margin, moves margin into
+   * and out of its bucket, trades on it, and checks the bucket and its collateral against its own
+   * books. None at 0. They run only beside the house maker on the program layout.
+   */
+  ISOLATED_TRADERS: z.coerce.number().int().min(0).default(0),
+  /** How often each isolated trader takes its next action. */
+  ISOLATED_TRADER_INTERVAL_MS: positiveInt(5_000),
+
+  /**
+   * How many withdrawers run: each deposits, trades a little, and withdraws part and then all of
+   * its collateral to its owner's wallet, meeting the profit wait whenever a market is unsettled.
+   * None at 0. They run only beside the house maker on the program layout.
+   */
+  WITHDRAWERS: z.coerce.number().int().min(0).default(0),
+  /** How often each withdrawer takes its next action. */
+  WITHDRAWER_INTERVAL_MS: positiveInt(5_000),
+
+  /**
+   * How many vault depositors run: each requests a deposit into the maker vault, closes the epoch
+   * at its cutoff, withdraws its shares and claims what they paid. None at 0. They run only beside
+   * the house maker on the program layout.
+   */
+  VAULT_DEPOSITORS: z.coerce.number().int().min(0).default(0),
+  /** How often each vault depositor takes its next action. */
+  VAULT_DEPOSITOR_INTERVAL_MS: positiveInt(10_000),
+
   /** MagicBlock quest points run only when this key and the three quest ids are all set. */
   MAGICBLOCK_QUESTS_API_KEY: z.string().optional(),
   MAGICBLOCK_QUESTS_URL: keyBearingUrl("https://quests.magicblock.app/api/validators/push"),

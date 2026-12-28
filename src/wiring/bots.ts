@@ -295,6 +295,14 @@ export interface OpenedBots {
   confirmHedgesBeforeSleep(): Promise<void>;
 }
 
+/** The bots that run only beside the house maker on the program layout, by the setting that counts them. */
+const PROGRAM_LAYOUT_BOTS = [
+  "EXIT_TRADERS",
+  "ISOLATED_TRADERS",
+  "WITHDRAWERS",
+  "VAULT_DEPOSITORS",
+] as const;
+
 /** The SOL/USD price inside the rollup, which the maker follows over the rollup's own endpoints. */
 const magicblockPrice = (config: Config): MagicblockPrice => {
   const { ROLLUP_RPC_URL: rpcUrl, ROLLUP_WS_URL: wsUrl } = config;
@@ -325,10 +333,12 @@ export const openBots = async (
   const takers: NoiseTaker[] = [];
   const hedges: { market: string; controller: HedgeController }[] = [];
   const ledgers: { market: string; ledger: MakerLedger }[] = [];
-  if (config.EXIT_TRADERS > 0 && !config.HOUSE_MAKER_PROGRAM_LAYOUT) {
-    throw new Error(
-      "EXIT_TRADERS runs only beside the house maker on the program layout: set HOUSE_MAKER_PROGRAM_LAYOUT=1, or EXIT_TRADERS=0.",
-    );
+  for (const name of PROGRAM_LAYOUT_BOTS) {
+    if (config[name] > 0 && !config.HOUSE_MAKER_PROGRAM_LAYOUT) {
+      throw new Error(
+        `${name} runs only beside the house maker on the program layout: set HOUSE_MAKER_PROGRAM_LAYOUT=1, or ${name}=0.`,
+      );
+    }
   }
   if (config.HOUSE_MAKER_PROGRAM_LAYOUT) {
     const programConfig = programMakerConfigOf(config);

@@ -1,4 +1,7 @@
 import type { ExitChain, ExitCounter } from "../bots/exit-trader.js";
+import type { IsolatedChain, IsolatedCounter } from "../bots/isolated-trader.js";
+import type { VaultChain, VaultCounter } from "../bots/vault-depositor.js";
+import type { WithdrawerChain, WithdrawerCounter } from "../bots/withdrawer.js";
 import type { CandleAggregator } from "../data/candles.js";
 import type { SnapshotData } from "../data/snapshot.js";
 import type { StatsTracker } from "../data/stats.js";
@@ -39,6 +42,28 @@ export interface ExitTraderSeat {
   count(counter: ExitCounter, by: number): void;
 }
 
+/** One isolated trader's seat, opened and funded, on the market it holds in isolated margin. */
+export interface IsolatedTraderSeat {
+  key: TraderKey;
+  chain: IsolatedChain;
+  count(counter: IsolatedCounter, by: number): void;
+}
+
+/** One withdrawer's seat, opened and funded, on the market it trades. */
+export interface WithdrawerSeat {
+  key: TraderKey;
+  chain: WithdrawerChain;
+  count(counter: WithdrawerCounter, by: number): void;
+}
+
+/** One vault depositor's seat, opened and funded, and the owner key the vault knows it by. */
+export interface VaultDepositorSeat {
+  key: TraderKey;
+  owner: string;
+  chain: VaultChain;
+  count(counter: VaultCounter, by: number): void;
+}
+
 /** What differs between the two venues when the service is put together. */
 export interface VenueWiring {
   venue: Venue;
@@ -64,6 +89,10 @@ export interface VenueWiring {
   houseProgram?(): Promise<HouseProgram>;
   /** The exit traders' seats, beside the house seat. Absent where none runs. */
   exitTraders?(): Promise<ExitTraderSeat[]>;
+  /** The isolated traders', withdrawers' and vault depositors' seats, beside the house seat. Each absent where none runs. */
+  isolatedTraders?(): Promise<IsolatedTraderSeat[]>;
+  withdrawers?(): Promise<WithdrawerSeat[]>;
+  vaultDepositors?(): Promise<VaultDepositorSeat[]>;
   /**
    * Takes a price from the price source. Absent when the venue's marks are
    * not this service's to set: no price source runs then.

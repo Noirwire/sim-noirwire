@@ -1,34 +1,56 @@
 /**
  * The shared-budget layout of the exchange program, over the order book client package: the
- * builders the house seat and the exit traders sign with, the reads and calls of `ProgramChain`
- * that the maker's adapter needs, and the market an exit trader trades. With `program.ts` it is one of the two modules that import the package; everything
- * else sees plain types.
+ * builders the house seat and the bots of their own seats sign with, the reads and calls of
+ * `ProgramChain` that the maker's adapter needs, and what an exit trader, an isolated trader, a
+ * withdrawer and a vault depositor reach of their seats. With `program.ts` it is one of the two
+ * modules that import the package; everything else sees plain types.
  */
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import {
   CORE4,
   EXCHANGE_LAYOUT_NEXT,
+  GROUP_CAPS,
+  ISOLATED_MARGIN,
   Instructions,
   InstructionsV4,
   MARKET_STATUS,
+  MIN_PROFIT_WAIT,
+  MarginInstructionsV4,
   NEW_CLAIMS,
   ORACLE_HEALTH,
   POOL_PAGE_NUMBERS,
+  PROFIT_WAIT,
+  RESULT_MARGIN_MODE,
+  RESULT_MOVE_ISOLATED,
   RISK_ROWS_PER_PAGE,
   SESSION,
   SHARED_BUDGET,
   SIDE,
+  SIZING,
+  TransactionFailed,
+  VAULT,
+  VIEW_SEAT_AT,
   VaultInstructionsV4,
+  associatedTokenAddress,
   decodeExchange,
   decodeMarket,
   decodeRiskPage,
   decodeRoot4,
   decodeSharedBudget,
+  decodeVault,
   decodeView,
+  doorAdmits,
+  isIsolated,
+  isolatedMaskAt,
+  lossSettingsOf,
   marketExtAddress,
   marketsWithExt,
+  maxRemovable,
   riskRowOf,
+  vaultEntryOf,
+  viewBucketCash,
   viewOverflow,
+  type CustodyToken,
   type Exchange,
   type ExitSpec,
   type MarketParams,
@@ -37,6 +59,8 @@ import {
   type PlaceOrderV4Call,
   type RiskRow,
   type Root4,
+  type ValuedCall,
+  type VaultState,
 } from "@noirwire/orderbook";
 import type { ExitListing, ExitOrder, ExitReplaced } from "../bots/exit-book.js";
 import type {
@@ -45,6 +69,28 @@ import type {
   ExitTraderOrder,
   ExitTraderPlaced,
 } from "../bots/exit-trader.js";
+import type {
+  BucketMoved,
+  IsolatedChain,
+  IsolatedMarket,
+  IsolatedSeat,
+  ModeSwitched,
+} from "../bots/isolated-trader.js";
+import type { TakerOrder, TakerPlaced } from "../bots/taker-order.js";
+import type {
+  VaultCalled,
+  VaultChain,
+  VaultEntryReading,
+  VaultReading,
+} from "../bots/vault-depositor.js";
+import type {
+  Deposited,
+  WithdrawerChain,
+  WithdrawerMarket,
+  WithdrawerReading,
+  Withdrawn,
+} from "../bots/withdrawer.js";
+import { maxBigInt } from "../engine/money.js";
 import {
   type ChainMarketReading,
   type ChainOrderReading,
@@ -56,11 +102,18 @@ import {
 import { type LayoutFacts } from "../markets/program-layout-check.js";
 import { executed } from "./chain-types.js";
 import {
+  type CustodyTokenRef,
   NO_ROOT_RECORD_ERROR,
   isWindingDown,
   newOrderSecret,
   type ProgramTrader,
 } from "./program.js";
+import {
+  ISOLATED_BUCKET_SHORT_ERROR,
+  PROFIT_WAITING_ERROR,
+  VAULT_NOTHING_PENDING_ERROR,
+  programErrorLabel,
+} from "./program-errors.js";
 
 const MARKET_STATUS_OF: Record<number, ChainMarketReading["status"]> = {
   [MARKET_STATUS.active]: "active",
@@ -85,8 +138,8 @@ const SETTINGS_KEPT_MS = 30_000;
  */
 export class NextLayoutCalls extends Instructions {
   protected readonly next: InstructionsV4;
-  private riskPages: number[] = [];
-  private poolPages: number[] | undefined;
+  protected riskPages: number[] = [];
+  protected poolPages: number[] | undefined;
   private extended: number[] = [];
 
   constructor(programId: PublicKey) {
@@ -170,6 +223,89 @@ export class ExitTraderCalls extends NextLayoutCalls {
   }
 }
 
+const COLLATERAL_ASSET = { collateral: true } as const;
+
+/**
+ * What a seat of its own signs with on the next layout beyond its orders: the isolated margin
+ * calls, a deposit from and a withdrawal to the owner's wallet, and the vault's calls, each valued
+ * against the pages the root record lists. A payment of collateral names the seat's principal once
+ * the pool is on, as the program asks of every one then.
+ */
+export class OwnSeatCalls extends ExitTraderCalls {
+  private readonly margin: MarginInstructionsV4;
+  private readonly vaultCalls: VaultInstructionsV4;
+
+  constructor(programId: PublicKey) {
+    super(programId);
+    this.margin = new MarginInstructionsV4(programId);
+    this.vaultCalls = new VaultInstructionsV4(programId);
+  }
+
+  get vault(): PublicKey {
+    return this.vaultCalls.vault;
+  }
+
+  private get poolOn(): boolean {
+    return this.poolPages !== undefined;
+  }
+
+  private get valuedPages(): ValuedCall {
+    return { riskPages: this.riskPages, poolPages: this.poolPages };
+  }
+
+  /** The market the seat holds in isolated margin sits in an inline slot, so the margin calls name no pool page. */
+  setMarginMode(call: OrderKeyCall, isolated: boolean): TransactionInstruction {
+    return this.margin.setMarginMode({ ...call, poolPages: [] }, isolated);
+  }
+
+  moveIsolated(call: OrderKeyCall, amount: bigint): TransactionInstruction {
+    return this.margin.moveIsolated({ ...call, poolPages: [], riskPages: this.riskPages }, amount);
+  }
+
+  depositFromWallet(
+    owner: PublicKey,
+    wallet: PublicKey,
+    token: CustodyToken,
+    amount: bigint,
+  ): TransactionInstruction {
+    return this.next.deposit(owner, wallet, token, owner, COLLATERAL_ASSET, amount, this.poolOn);
+  }
+
+  withdrawToWallet(
+    owner: PublicKey,
+    wallet: PublicKey,
+    token: CustodyToken,
+    amount: bigint,
+  ): TransactionInstruction {
+    return this.next.withdraw(
+      owner,
+      wallet,
+      token,
+      COLLATERAL_ASSET,
+      amount,
+      this.riskPages,
+      this.poolPages,
+      this.poolOn,
+    );
+  }
+
+  requestVaultDeposit(owner: PublicKey, seat: number, amount: bigint): TransactionInstruction {
+    return this.vaultCalls.requestDeposit(owner, seat, amount, this.valuedPages);
+  }
+
+  requestVaultWithdraw(owner: PublicKey, shares: bigint): TransactionInstruction {
+    return this.vaultCalls.requestWithdraw(owner, shares);
+  }
+
+  closeVaultEpoch(payer: PublicKey): TransactionInstruction {
+    return this.vaultCalls.closeEpoch(payer, this.valuedPages);
+  }
+
+  claimFromVault(owner: PublicKey, seat: number): TransactionInstruction {
+    return this.vaultCalls.claim(owner, seat);
+  }
+}
+
 const perpIdsOf = (root: Root4): number[] =>
   Array.from({ length: 64 }, (_, id) => id).filter((id) => (root.perpMask >> BigInt(id)) & 1n);
 
@@ -179,6 +315,7 @@ const riskPagesOf = (ids: readonly number[]): number[] => [
 
 interface Rows {
   root: Root4;
+  rootData: Uint8Array;
   rows: Map<number, RiskRow>;
 }
 
@@ -213,7 +350,7 @@ const rowsOf = async (
     if (page && page.rows[marketId % RISK_ROWS_PER_PAGE])
       rows.set(marketId, riskRowOf(page, marketId));
   }
-  return { root, rows };
+  return { root, rootData, rows };
 };
 
 /** A market's public settings, read now through `trader`. */
@@ -535,5 +672,373 @@ export class NextLayoutExits implements ExitChain {
 
   cancelAll(): Promise<number> {
     return this.trader.cancelExits(this.marketId);
+  }
+}
+
+/** A profit wait that ends this soon is taken as over: a call sent now may run after it. */
+const PROFIT_WAIT_MARGIN_SECONDS = 60;
+/** Where a token account's balance sits in its bytes. */
+const TOKEN_ACCOUNT_AMOUNT_AT = 64;
+
+const gatesOpen = (root: Root4, gates: number): boolean => (root.gates & gates) === gates;
+
+/** How a log line names the program's refusal of a call, by its error number. */
+const refusalLabel = (code: number | null): string =>
+  code === null ? "program error, unnumbered" : programErrorLabel(code);
+
+/** The error number of the program's refusal of a keyed call; anything else is thrown on. */
+const keyedRefusal = (error: unknown): number | null => {
+  if (error instanceof TransactionFailed) return error.code;
+  throw error;
+};
+
+/** One immediate-or-cancel order through `trader`, its outcome waited for when the client could not tell it in time. */
+const takeOn = async (
+  trader: ProgramTrader,
+  marketId: number,
+  order: TakerOrder,
+): Promise<TakerPlaced> => {
+  const sent = await trader.place(marketId, { ...order, type: "ioc", secret: newOrderSecret() });
+  const outcome = sent.status === "unknown" && sent.settled ? await sent.settled : sent;
+  return {
+    filled: outcome.filled,
+    notional: outcome.filledNotional ?? 0n,
+    fee: outcome.fee ?? 0n,
+    cut: outcome.cutAt !== undefined,
+    ...(executed(outcome) ? {} : { refused: outcome.reason ?? outcome.status }),
+  };
+};
+
+interface HeldPosition {
+  base: bigint;
+  quote: bigint;
+  fundingCheckpoint: bigint;
+  openBidLots: bigint;
+  openAskLots: bigint;
+  /** In an inline slot the seat holds in isolated margin. */
+  isolated: boolean;
+}
+
+/** The seat's slot on `marketId` as view bytes `data` hold it, inline or in the pool; null when it holds none there. */
+const heldOn = (data: Uint8Array, marketId: number): HeldPosition | null => {
+  const inline = decodeView(data).snapshot.seat.positions.find(
+    (position) => position.marketId === marketId,
+  );
+  const held = inline ?? viewOverflow(data).position;
+  if (!held || held.marketId !== marketId) return null;
+  return {
+    base: held.base,
+    quote: held.quote,
+    fundingCheckpoint: held.fundingCheckpoint,
+    openBidLots: held.openBidLots,
+    openAskLots: held.openAskLots,
+    isolated: inline !== undefined && isIsolated(inline, isolatedMaskAt(data, VIEW_SEAT_AT)),
+  };
+};
+
+/** The view bytes of `trader`'s seat after a sync on `marketId`, which writes the seat and that market's slot into it. */
+const syncedView = async (
+  trader: ProgramTrader,
+  calls: NextLayoutCalls,
+  marketId: number,
+): Promise<Buffer> => {
+  if (!(await trader.sync(marketId))) {
+    throw new Error(`the sync of the seat's view on market ${marketId} did not run`);
+  }
+  const data = await trader.account(calls.addresses.view(new PublicKey(trader.address)));
+  if (!data) throw new Error("the seat's view is not readable");
+  return data;
+};
+
+const rowOf = (rows: Rows, marketId: number): RiskRow => {
+  const row = rows.rows.get(marketId);
+  if (!row) throw new Error(`market ${marketId} has no risk row`);
+  return row;
+};
+
+/**
+ * Whether the profit wait holds back a withdrawal above the principal now, and still will a minute
+ * from now, as the root record and the perpetual markets' rows show it: while any market records a
+ * shortfall or a perpetual market's incident is open or its price source unhealthy, and until the
+ * wait has passed since the last one settled.
+ */
+const profitWaitsAt = (rows: Rows, nowSeconds: number): boolean => {
+  if (!gatesOpen(rows.root, PROFIT_WAIT | GROUP_CAPS | SIZING)) return false;
+  const perps = perpIdsOf(rows.root).flatMap((id) => {
+    const row = rows.rows.get(id);
+    return row ? [row] : [];
+  });
+  const unsettled =
+    [...rows.rows.values()].some((row) => row.uncoveredShortfall > 0n) ||
+    perps.some((row) => row.incidentOpen !== 0 || row.oracleHealth !== ORACLE_HEALTH.healthy);
+  if (unsettled) return true;
+  const lastSettled = perps.reduce((latest, row) => maxBigInt(latest, row.settledAt), 0n);
+  const wait = BigInt(Math.max(lossSettingsOf(rows.rootData).profitWait, MIN_PROFIT_WAIT));
+  return BigInt(nowSeconds + PROFIT_WAIT_MARGIN_SECONDS) < lastSettled + wait;
+};
+
+/** One market of an isolated trader's seat on the next layout. */
+export class NextLayoutIsolated implements IsolatedChain {
+  constructor(
+    private readonly trader: ProgramTrader,
+    private readonly calls: OwnSeatCalls,
+    private readonly marketId: number,
+  ) {}
+
+  async market(): Promise<IsolatedMarket> {
+    const { marketId } = this;
+    const rows = await rowsOf(this.trader, [marketId], this.calls);
+    const row = rowOf(rows, marketId);
+    const params = await marketParamsOf(this.trader, this.calls.addresses, marketId);
+    return {
+      mark: row.mark,
+      tick: params.tick,
+      minSize: params.minSize,
+      minNotional: params.minNotional,
+      imBps: row.imBps,
+      fundingIndex: row.fundingIndex,
+      isolatedOpen: gatesOpen(rows.root, ISOLATED_MARGIN | NEW_CLAIMS | CORE4),
+    };
+  }
+
+  /** The seat after a sync on the market: the bucket's cash is the one the sync wrote, valued at the row's mark. */
+  async seat(): Promise<IsolatedSeat> {
+    const { marketId } = this;
+    const row = rowOf(await rowsOf(this.trader, [marketId], this.calls), marketId);
+    const data = await syncedView(this.trader, this.calls, marketId);
+    const held = heldOn(data, marketId);
+    const written = viewBucketCash(data);
+    const isolated = held?.isolated ?? false;
+    const bucket = isolated && written?.marketId === marketId ? written.cash : 0n;
+    const base = held?.base ?? 0n;
+    const quote = held?.quote ?? 0n;
+    const removable =
+      held && isolated
+        ? maxRemovable(
+            {
+              cash: bucket,
+              base,
+              quote,
+              unpaidFunding: base * (row.fundingIndex - held.fundingCheckpoint),
+            },
+            row.mark,
+            BigInt(row.imBps),
+            { openBidLots: held.openBidLots, openAskLots: held.openAskLots },
+          )
+        : 0n;
+    return {
+      collateral: decodeView(data).snapshot.seat.collateral,
+      base,
+      quote,
+      isolated,
+      bucket,
+      removable,
+    };
+  }
+
+  async setMode(isolated: boolean): Promise<ModeSwitched> {
+    try {
+      await this.trader.keyedCall(RESULT_MARGIN_MODE, this.marketId, (call) =>
+        this.calls.setMarginMode(call, isolated),
+      );
+      return { switched: true };
+    } catch (error) {
+      return { refused: refusalLabel(keyedRefusal(error)) };
+    }
+  }
+
+  async move(amount: bigint): Promise<BucketMoved> {
+    try {
+      const result = await this.trader.keyedCall(RESULT_MOVE_ISOLATED, this.marketId, (call) =>
+        this.calls.moveIsolated(call, amount),
+      );
+      return { cash: BigInt.asIntN(64, result.filled) };
+    } catch (error) {
+      const code = keyedRefusal(error);
+      return { refused: refusalLabel(code), bucketShort: code === ISOLATED_BUCKET_SHORT_ERROR };
+    }
+  }
+
+  place(order: TakerOrder): Promise<TakerPlaced> {
+    return takeOn(this.trader, this.marketId, order);
+  }
+}
+
+/** One market of a withdrawer's seat on the next layout, and the owner's wallet for the collateral beside it. */
+export class NextLayoutWithdrawals implements WithdrawerChain {
+  private readonly token: CustodyToken;
+  private readonly wallet: PublicKey;
+
+  constructor(
+    private readonly trader: ProgramTrader,
+    private readonly calls: OwnSeatCalls,
+    private readonly marketId: number,
+    token: CustodyTokenRef,
+    /** Tops the seat's collateral up from the faucet. */
+    readonly topUp: () => Promise<void>,
+  ) {
+    this.token = { mint: new PublicKey(token.mint), custodyNonce: BigInt(token.custodyNonce) };
+    this.wallet = associatedTokenAddress(new PublicKey(trader.address), this.token.mint);
+  }
+
+  async market(): Promise<WithdrawerMarket> {
+    const { marketId } = this;
+    const row = rowOf(await rowsOf(this.trader, [marketId], this.calls), marketId);
+    const params = await marketParamsOf(this.trader, this.calls.addresses, marketId);
+    return {
+      mark: row.mark,
+      tick: params.tick,
+      minSize: params.minSize,
+      minNotional: params.minNotional,
+      fundingIndex: row.fundingIndex,
+    };
+  }
+
+  async read(): Promise<WithdrawerReading> {
+    const rows = await rowsOf(this.trader, [this.marketId], this.calls);
+    const nowSeconds = await this.trader.clockSeconds();
+    const exchange = await this.trader.account(this.calls.addresses.exchange);
+    const data = await syncedView(this.trader, this.calls, this.marketId);
+    const held = heldOn(data, this.marketId);
+    const wallet = await this.trader.account(this.wallet);
+    const paused = !exchange || decodeExchange(exchange).paused;
+    return {
+      collateral: decodeView(data).snapshot.seat.collateral,
+      base: held?.base ?? 0n,
+      quote: held?.quote ?? 0n,
+      wallet:
+        wallet && wallet.length >= TOKEN_ACCOUNT_AMOUNT_AT + 8
+          ? wallet.readBigUInt64LE(TOKEN_ACCOUNT_AMOUNT_AT)
+          : null,
+      profitWaits: !paused && profitWaitsAt(rows, nowSeconds),
+    };
+  }
+
+  async deposit(amount: bigint): Promise<Deposited> {
+    const called = await this.trader.ownerCall((owner) =>
+      this.calls.depositFromWallet(owner, this.wallet, this.token, amount),
+    );
+    return "refused" in called ? { refused: refusalLabel(called.refused) } : { landed: true };
+  }
+
+  async withdraw(amount: bigint): Promise<Withdrawn> {
+    const called = await this.trader.ownerCall((owner) =>
+      this.calls.withdrawToWallet(owner, this.wallet, this.token, amount),
+    );
+    return "refused" in called
+      ? {
+          refused: refusalLabel(called.refused),
+          profitWaiting: called.refused === PROFIT_WAITING_ERROR,
+        }
+      : { landed: true };
+  }
+
+  place(order: TakerOrder): Promise<TakerPlaced> {
+    return takeOn(this.trader, this.marketId, order);
+  }
+}
+
+const NO_ENTRY: VaultEntryReading = {
+  shares: 0n,
+  pendingDeposit: 0n,
+  pendingWithdraw: 0n,
+  claim: 0n,
+};
+
+/** Why nobody can use the vault, or null when it is open for business. */
+const vaultClosedBy = (root: Root4, vault: VaultState | null): string | null => {
+  if (!gatesOpen(root, VAULT | NEW_CLAIMS | CORE4)) {
+    return "the exchange keeps its vault gate closed";
+  }
+  if (!vault) return "the exchange has no vault account";
+  if (!vault.ready) return "the vault is not set up";
+  if (vault.totalShares === 0n) return "the vault holds no shares: it is not bootstrapped";
+  return null;
+};
+
+/** The maker vault as a vault depositor's seat on the next layout reaches it. Its calls are the owner's own. */
+export class NextLayoutVault implements VaultChain {
+  private readonly owner: PublicKey;
+  private seat: number | null = null;
+
+  constructor(
+    private readonly trader: ProgramTrader,
+    private readonly calls: OwnSeatCalls,
+    /** Any market: a sync on it brings the seat's view of its collateral up to date. */
+    private readonly syncMarketId: number,
+  ) {
+    this.owner = new PublicKey(trader.address);
+  }
+
+  async read(): Promise<VaultReading> {
+    const { root } = await rowsOf(this.trader, [], this.calls);
+    const nowSeconds = await this.trader.clockSeconds();
+    const data = await this.trader.account(this.calls.vault);
+    const vault = data ? decodeVault(data) : null;
+    const closed = vaultClosedBy(root, vault);
+    const reading = {
+      closed,
+      admits: vault !== null && doorAdmits(vault, this.owner),
+      epoch: vault?.epoch ?? 0,
+      totalShares: vault?.totalShares ?? 0n,
+      equity: vault?.equity ?? 0n,
+      priced: vault?.priced ?? 0n,
+      paidOut: vault?.paidOut ?? 0n,
+      minDeposit: vault?.minDeposit ?? 0n,
+      nextCutoff: Number(vault?.nextCutoff ?? 0n),
+      nowSeconds,
+      entry: NO_ENTRY,
+      collateral: 0n,
+    };
+    if (closed !== null || !vault) return reading;
+    const view = await syncedView(this.trader, this.calls, this.syncMarketId);
+    const decoded = decodeView(view);
+    this.seat = decoded.seatRecorded ? decoded.seat : null;
+    const entry = vaultEntryOf(vault, this.owner);
+    return {
+      ...reading,
+      entry: entry
+        ? {
+            shares: entry.shares,
+            pendingDeposit: entry.pendingDeposit,
+            pendingWithdraw: entry.pendingWithdraw,
+            claim: entry.claim,
+          }
+        : NO_ENTRY,
+      collateral: decoded.snapshot.seat.collateral,
+    };
+  }
+
+  private seatOf(): number {
+    if (this.seat === null) throw new Error("the depositor's view records no seat");
+    return this.seat;
+  }
+
+  private async called(build: (owner: PublicKey) => TransactionInstruction): Promise<VaultCalled> {
+    const called = await this.trader.ownerCall(build);
+    return "refused" in called
+      ? {
+          refused: refusalLabel(called.refused),
+          nothingPending: called.refused === VAULT_NOTHING_PENDING_ERROR,
+        }
+      : { ran: true };
+  }
+
+  async requestDeposit(amount: bigint): Promise<VaultCalled> {
+    const seat = this.seatOf();
+    return this.called((owner) => this.calls.requestVaultDeposit(owner, seat, amount));
+  }
+
+  requestWithdraw(shares: bigint): Promise<VaultCalled> {
+    return this.called((owner) => this.calls.requestVaultWithdraw(owner, shares));
+  }
+
+  closeEpoch(): Promise<VaultCalled> {
+    return this.called((payer) => this.calls.closeVaultEpoch(payer));
+  }
+
+  async claim(): Promise<VaultCalled> {
+    const seat = this.seatOf();
+    return this.called((owner) => this.calls.claimFromVault(owner, seat));
   }
 }

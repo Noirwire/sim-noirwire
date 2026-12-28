@@ -1,10 +1,13 @@
 import { houseSeatTraderKey } from "../bots/bot-traders.js";
 import { ExitTrader } from "../bots/exit-trader.js";
 import { healthPing } from "../bots/health-ping.js";
+import { IsolatedTrader } from "../bots/isolated-trader.js";
 import { LossStopLatch, lossStopPath } from "../bots/loss-stop-latch.js";
 import { MakerControl, controlPath } from "../bots/maker-control.js";
 import { ProgramMaker, type RoundReport } from "../bots/program-maker.js";
 import { SeededRandom } from "../bots/rng.js";
+import { VaultDepositor } from "../bots/vault-depositor.js";
+import { Withdrawer } from "../bots/withdrawer.js";
 import { type Config } from "../config/config.js";
 import { type ProgramMakerConfig } from "../config/program-maker.js";
 import { systemClock } from "../engine/clock.js";
@@ -25,8 +28,8 @@ const clashWithOtherBots = (config: Config): string | null =>
 /**
  * Opens the house seat on the shared-budget layout and returns what runs the program maker: one
  * round per tick, the kill switch and the health ping read the way the per-market makers read them,
- * and a loop for each exit trader. It refuses to start, naming the admin step, while the exchange
- * is not ready for the seat.
+ * and a loop for each exit trader, isolated trader, withdrawer and vault depositor. It refuses to
+ * start, naming the admin step, while the exchange is not ready for the seat.
  */
 export const openProgramBots = async (
   config: Config,
@@ -66,15 +69,56 @@ export const openProgramBots = async (
     },
   );
 
+  const report = (line: string) => problems.onError(line, null);
   const exitTraders = ((await wiring.exitTraders?.()) ?? []).map((seat, at) => ({
     key: seat.key,
     trader: new ExitTrader(seat.chain, {
       name: seat.key,
       random: new SeededRandom(at + 1),
       count: seat.count,
-      report: (line) => problems.onError(line, null),
+      report,
     }),
   }));
+  const isolatedTraders = ((await wiring.isolatedTraders?.()) ?? []).map((seat, at) => ({
+    key: seat.key,
+    trader: new IsolatedTrader(seat.chain, {
+      name: seat.key,
+      random: new SeededRandom(at + 1),
+      count: seat.count,
+      report,
+    }),
+  }));
+  const withdrawers = ((await wiring.withdrawers?.()) ?? []).map((seat, at) => ({
+    key: seat.key,
+    trader: new Withdrawer(seat.chain, {
+      name: seat.key,
+      random: new SeededRandom(at + 1),
+      count: seat.count,
+      report,
+    }),
+  }));
+  const vaultDepositors = ((await wiring.vaultDepositors?.()) ?? []).map((seat, at) => ({
+    key: seat.key,
+    trader: new VaultDepositor(seat.chain, {
+      name: seat.key,
+      owner: seat.owner,
+      random: new SeededRandom(at + 1),
+      count: seat.count,
+      report,
+    }),
+  }));
+  const loopsOf = (
+    intervalMs: number,
+    bots: { key: string; trader: { tick(): Promise<void> } }[],
+  ) =>
+    bots.map(({ key, trader }) =>
+      every(
+        intervalMs,
+        () => trader.tick(),
+        (error) => problems.onError(`${key} round`, error),
+        () => problems.onRecovered(`${key} round`),
+      ),
+    );
 
   let last: RoundReport | null = null;
   let failure: unknown = null;
@@ -106,14 +150,10 @@ export const openProgramBots = async (
           (error) => problems.onError("house maker round", error),
           () => problems.onRecovered("house maker round"),
         ),
-        ...exitTraders.map(({ key, trader }) =>
-          every(
-            config.EXIT_TRADER_INTERVAL_MS,
-            () => trader.tick(),
-            (error) => problems.onError(`${key} round`, error),
-            () => problems.onRecovered(`${key} round`),
-          ),
-        ),
+        ...loopsOf(config.EXIT_TRADER_INTERVAL_MS, exitTraders),
+        ...loopsOf(config.ISOLATED_TRADER_INTERVAL_MS, isolatedTraders),
+        ...loopsOf(config.WITHDRAWER_INTERVAL_MS, withdrawers),
+        ...loopsOf(config.VAULT_DEPOSITOR_INTERVAL_MS, vaultDepositors),
       ];
     },
     trading,

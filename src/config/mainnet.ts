@@ -42,6 +42,9 @@ const TEST_SETTINGS: TestSettings[] = [
   },
   { what: "the test liquidator", names: [], prefix: "LIQUIDATOR_", except: "LIQUIDATOR_ENABLED" },
   { what: "the exit traders", names: [], prefix: "EXIT_TRADER" },
+  { what: "the isolated traders", names: [], prefix: "ISOLATED_TRADER" },
+  { what: "the withdrawers", names: [], prefix: "WITHDRAWER" },
+  { what: "the vault depositors", names: [], prefix: "VAULT_DEPOSITOR" },
 ];
 
 /** What mainnet reads from a mounted file only, so it never sits in an environment variable. */

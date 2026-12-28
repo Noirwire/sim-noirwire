@@ -63,6 +63,7 @@ import {
   type ExitSpec,
   type OwnerMessageForm,
   type MarketParams,
+  type OrderKeyCall,
   type OrderResult,
   type PriceFeed,
   type Settled,
@@ -117,7 +118,7 @@ import {
   programRefusalText,
 } from "./program-errors.js";
 import { fetchWithin } from "./timeouts.js";
-import { sendDepositAndConfirm } from "./transactions.js";
+import { ProgramRefused, confirmedWithin, sendDepositAndConfirm } from "./transactions.js";
 
 export type { OwnerMessageForm };
 export const CLIENT_RELEASE = "@noirwire/orderbook 0.13.0";
@@ -136,6 +137,21 @@ const LIQUIDATE_UP_TO_LOTS = 1_000_000_000n;
 const TAKEOVERS_PER_SWEEP = 4;
 const SIGN_IN_TIMEOUT_MS = 10_000;
 const NO_RESTING_EXPIRY = 0n;
+/** How long a call the owner signs is waited for before its outcome counts as not known. */
+const OWNER_CALL_CONFIRM_MS = 30_000;
+
+/** The client's one path for an order-key call other than an order, which every such public call of it takes. */
+interface KeyedClient {
+  keyed(
+    kind: number,
+    marketId: number,
+    build: (call: OrderKeyCall) => TransactionInstruction,
+    extend: boolean,
+  ): Promise<OrderResult & Timing>;
+}
+
+/** What became of a call the owner signed: it ran, or the program refused it with this error number. */
+export type OwnerCalled = { ran: true } | { refused: number | null };
 
 const sideOf = (code: number): ChainSide => (code === SIDE.bid ? "buy" : "sell");
 const sideCode = (side: ChainSide): number => (side === "buy" ? SIDE.bid : SIDE.ask);
@@ -181,6 +197,7 @@ export const placedAs = (result: OrderResult, timing: Timing): PlaceOutcome => {
     status,
     ...(cutAt ? { cutAt } : {}),
     filled: result.filled,
+    ...(result.filled > 0n ? { filledNotional: result.filledNotional, fee: result.fee } : {}),
     rested: result.rested,
     ...(result.rested > 0n ? { orderSeq: result.orderSeq } : {}),
     sendToResultMs: timing.resultAt - timing.sentAt,
@@ -1305,6 +1322,45 @@ export class ProgramTrader {
       const result = await this.exitResultOf(client.cancelExits(marketId), "taking back the exits");
       return Number(result.cancelled);
     });
+  }
+
+  /**
+   * One order-key call on `marketId` that the client has no call of its own for, such as the
+   * isolated margin calls: `build` makes it from the key's call, and the result of `kind` it writes
+   * in the view is its answer. It goes through the client's own path for such calls, so the key is
+   * lent, swapped and quarantined as for any other. Throws when it never ran, and with
+   * `TransactionFailed` when the program refused it.
+   */
+  keyedCall(
+    kind: number,
+    marketId: number,
+    build: (call: OrderKeyCall) => TransactionInstruction,
+  ): Promise<OrderResult> {
+    return this.run(async (client) => {
+      const keyed = (client as unknown as KeyedClient).keyed.bind(client);
+      const result = await this.resultOf(keyed(kind, marketId, build, false));
+      if (result === null) throw new Error(`the call of result kind ${kind} never ran`);
+      return result;
+    });
+  }
+
+  /**
+   * Sends one instruction the owner signs and pays for, and waits until it executed: a deposit
+   * from or a withdrawal to the owner's wallet, and the vault's calls. A refusal by the program
+   * resolves to its error number; a call whose outcome is not known in time throws.
+   */
+  ownerCall(build: (owner: PublicKey) => TransactionInstruction): Promise<OwnerCalled> {
+    return this.run(async (client) => {
+      const { raw } = await signed(client.connection, [build(this.owner.publicKey)], this.owner);
+      const signature = await client.connection.sendRawTransaction(raw, { skipPreflight: true });
+      try {
+        await confirmedWithin(client.connection, signature, OWNER_CALL_CONFIRM_MS);
+        return { ran: true } as const;
+      } catch (error) {
+        if (error instanceof ProgramRefused) return { refused: error.code };
+        throw error;
+      }
+    }, false);
   }
 
   /**

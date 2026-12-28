@@ -3,17 +3,27 @@ import { PublicKey } from "@solana/web3.js";
 import {
   exitTraderKey,
   houseSeatTraderKey,
+  isolatedTraderKey,
   liquidatorTraderKey,
   makerTraderKey,
   takerTraderKey,
+  vaultDepositorKey,
+  withdrawerKey,
 } from "../bots/bot-traders.js";
 import type { ExitCounter } from "../bots/exit-trader.js";
+import type { IsolatedCounter } from "../bots/isolated-trader.js";
+import type { VaultCounter } from "../bots/vault-depositor.js";
+import type { WithdrawerCounter } from "../bots/withdrawer.js";
 import { programMakerConfigOf } from "../config/program-maker.js";
 import { layoutProblems } from "../markets/program-layout-check.js";
 import {
   ExitTraderCalls,
   NextLayoutChain,
   NextLayoutExits,
+  NextLayoutIsolated,
+  NextLayoutVault,
+  NextLayoutWithdrawals,
+  OwnSeatCalls,
   SharedMakerCalls,
 } from "../rollup/program-next-layout.js";
 import { type Config, isMainnet, questSettings, requiresKeyCheckpoint } from "../config/config.js";
@@ -73,6 +83,12 @@ type BotRole = Omit<BotSpec, "owner">;
 
 /** What each exit trader's seat is topped up to: room for a position at ten times its market's smallest order. */
 const EXIT_TRADER_NUSD = 2_000n * SCALE;
+/** What each isolated trader's seat is topped up to: room for a bucket at four times a small position's margin. */
+const ISOLATED_TRADER_NUSD = 2_000n * SCALE;
+/** What each withdrawer's seat is topped up to, at the start and whenever it and its wallet run low. */
+const WITHDRAWER_NUSD = 500n * SCALE;
+/** What each vault depositor's seat is topped up to: it asks the vault for a tenth of it or so at a time. */
+const VAULT_DEPOSITOR_NUSD = 2_000n * SCALE;
 
 const NOT_CONNECTED: Readiness = {
   connected: false,
@@ -180,15 +196,16 @@ const questServiceFor = (
 
 /**
  * One maker per market, or the one house seat on the shared-budget layout, then the takers, the
- * liquidator and the exit traders when they run: each a trader with a seat of its own. A bot's seed
- * is its place in this list, so the makers keep theirs whichever of the others run.
+ * liquidator, and the exit traders, isolated traders, withdrawers and vault depositors when they
+ * run: each a trader with a seat of its own. A bot's seed is its place in this list, so the makers
+ * keep theirs whichever of the others run.
  */
 const botRoles = (
   markets: readonly MarketConfig[],
   takerKeys: string[],
   liquidator: boolean,
   houseSeatCalls: SharedMakerCalls | undefined,
-  exitTraders: BotRole[],
+  ownSeatBots: BotRole[],
 ): BotRole[] => [
   ...(houseSeatCalls
     ? [{ key: houseSeatTraderKey, tradesPerps: true, tradesSpot: false, calls: houseSeatCalls }]
@@ -199,7 +216,7 @@ const botRoles = (
       }))),
   ...takerKeys.map((key) => ({ key, tradesPerps: true, tradesSpot: true })),
   ...(liquidator ? [{ key: liquidatorTraderKey, tradesPerps: true, tradesSpot: false }] : []),
-  ...exitTraders,
+  ...ownSeatBots,
 ];
 
 /**
@@ -220,14 +237,17 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
   const deployment = loadDeployment(config);
   if (mainnet) requireMainnetDeployment(deployment);
   const markets = deployedMarkets(deployment, enabledMarkets(config));
+  const ownSeatBotCount =
+    config.EXIT_TRADERS + config.ISOLATED_TRADERS + config.WITHDRAWERS + config.VAULT_DEPOSITORS;
   if (
     makerHere &&
     !deployment.faucet &&
-    (config.NOISE_TAKERS_ENABLED || config.LIQUIDATOR_ENABLED || config.EXIT_TRADERS > 0)
+    (config.NOISE_TAKERS_ENABLED || config.LIQUIDATOR_ENABLED || ownSeatBotCount > 0)
   ) {
     throw new Error(
       "this deployment has no faucet, so only the house makers can run on it: " +
-        "set NOISE_TAKERS_ENABLED=0, LIQUIDATOR_ENABLED=0 and EXIT_TRADERS=0",
+        "set NOISE_TAKERS_ENABLED=0, LIQUIDATOR_ENABLED=0, EXIT_TRADERS=0, ISOLATED_TRADERS=0, " +
+        "WITHDRAWERS=0 and VAULT_DEPOSITORS=0",
     );
   }
   const takerKeys =
@@ -248,8 +268,31 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
         calls: exitCalls,
       }))
     : [];
+  const ownSeatCalls = houseSeatCalls && new OwnSeatCalls(new PublicKey(deployment.programId));
+  const ownSeatRoles = (count: number, keyOf: (at: number) => string): BotRole[] =>
+    ownSeatCalls
+      ? Array.from({ length: count }, (_, at) => ({
+          key: keyOf(at),
+          tradesPerps: true,
+          tradesSpot: false,
+          calls: ownSeatCalls,
+        }))
+      : [];
+  const isolatedTraderRoles = ownSeatRoles(config.ISOLATED_TRADERS, isolatedTraderKey);
+  const withdrawerRoles = ownSeatRoles(config.WITHDRAWERS, withdrawerKey);
+  const vaultDepositorRoles = ownSeatRoles(config.VAULT_DEPOSITORS, vaultDepositorKey);
+  /** The house maker's markets, the bots of their own seats each on one, in turn. */
+  const marketOfBot = (at: number): number => {
+    const marketIds = programMakerConfigOf(config).markets.map(({ marketId }) => marketId);
+    return marketIds[at % marketIds.length]!;
+  };
   const roles = makerHere
-    ? botRoles(markets, takerKeys, config.LIQUIDATOR_ENABLED, houseSeatCalls, exitTraderRoles)
+    ? botRoles(markets, takerKeys, config.LIQUIDATOR_ENABLED, houseSeatCalls, [
+        ...exitTraderRoles,
+        ...isolatedTraderRoles,
+        ...withdrawerRoles,
+        ...vaultDepositorRoles,
+      ])
     : [];
   const settings = loadRollupSettings(config, deployment, roles.length, role);
   // On mainnet the private endpoints may carry a key: no log line or answer repeats one.
@@ -384,9 +427,17 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       await venue.openTrader(liquidatorTraderKey);
       await venue.deposit(liquidatorTraderKey, "nUSD", config.LIQUIDATOR_STARTING_NUSD);
     }
-    for (const { key } of exitTraderRoles) {
-      await venue.openTrader(key);
-      await venue.deposit(key, "nUSD", EXIT_TRADER_NUSD);
+    const ownSeats: [BotRole[], bigint][] = [
+      [exitTraderRoles, EXIT_TRADER_NUSD],
+      [isolatedTraderRoles, ISOLATED_TRADER_NUSD],
+      [withdrawerRoles, WITHDRAWER_NUSD],
+      [vaultDepositorRoles, VAULT_DEPOSITOR_NUSD],
+    ];
+    for (const [ownRoles, amount] of ownSeats) {
+      for (const { key } of ownRoles) {
+        await venue.openTrader(key);
+        await venue.deposit(key, "nUSD", amount);
+      }
     }
     // Quotes a previous run left resting would fill unrecognised as a bot's.
     if (!houseSeatCalls) {
@@ -532,6 +583,58 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
               })),
             );
           }
+        : undefined,
+    isolatedTraders:
+      ownSeatCalls && isolatedTraderRoles.length > 0
+        ? () =>
+            Promise.all(
+              isolatedTraderRoles.map(async ({ key }, at) => ({
+                key,
+                chain: new NextLayoutIsolated(
+                  await connected().programTrader(key),
+                  ownSeatCalls,
+                  marketOfBot(at),
+                ),
+                count: (counter: IsolatedCounter, by: number) =>
+                  data.stats.recordIsolated(counter, by),
+              })),
+            )
+        : undefined,
+    withdrawers:
+      ownSeatCalls && withdrawerRoles.length > 0
+        ? () => {
+            const collateral = deployedToken(settings.deployment, COLLATERAL_TOKEN);
+            if (!collateral) throw new Error("the deployment lists no collateral token");
+            return Promise.all(
+              withdrawerRoles.map(async ({ key }, at) => ({
+                key,
+                chain: new NextLayoutWithdrawals(
+                  await connected().programTrader(key),
+                  ownSeatCalls,
+                  marketOfBot(at),
+                  collateral,
+                  () => venue.deposit(key, "nUSD", WITHDRAWER_NUSD),
+                ),
+                count: (counter: WithdrawerCounter, by: number) =>
+                  data.stats.recordWithdrawals(counter, by),
+              })),
+            );
+          }
+        : undefined,
+    vaultDepositors:
+      ownSeatCalls && vaultDepositorRoles.length > 0
+        ? () =>
+            Promise.all(
+              vaultDepositorRoles.map(async ({ key }, at) => {
+                const trader = await connected().programTrader(key);
+                return {
+                  key,
+                  owner: trader.address,
+                  chain: new NextLayoutVault(trader, ownSeatCalls, marketOfBot(at)),
+                  count: (counter: VaultCounter, by: number) => data.stats.recordVault(counter, by),
+                };
+              }),
+            )
         : undefined,
     needsFundingUpdater: false,
     snapshotExtras: () => ({

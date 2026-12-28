@@ -105,3 +105,49 @@ describe("the exit traders' counters", () => {
     expect(stats.snapshot(0).exits).toMatchObject({ set: 8, invariantFailures: 1, fired: 0 });
   });
 });
+
+describe("the isolated traders', withdrawers' and vault depositors' counters", () => {
+  it("start at zero", () => {
+    const snapshot = new StatsTracker().snapshot(0);
+    expect(snapshot.isolated).toEqual({
+      switched: 0,
+      movedIn: 0,
+      movedOut: 0,
+      overdrawRefused: 0,
+      traded: 0,
+      reconciled: 0,
+      invariantFailures: 0,
+    });
+    expect(snapshot.withdrawals).toEqual({
+      deposited: 0,
+      traded: 0,
+      withdrawn: 0,
+      profitWaitRefused: 0,
+      profitWaitPassed: 0,
+      invariantFailures: 0,
+    });
+    expect(snapshot.vault).toEqual({
+      requested: 0,
+      closed: 0,
+      settled: 0,
+      claimed: 0,
+      invariantFailures: 0,
+    });
+  });
+
+  it("add up what each bot counts, apart from each other", () => {
+    const stats = new StatsTracker();
+
+    stats.recordIsolated("movedIn", 2);
+    stats.recordIsolated("invariantFailures", 1);
+    stats.recordWithdrawals("withdrawn", 3);
+    stats.recordWithdrawals("withdrawn", 1);
+    stats.recordVault("claimed", 1);
+
+    const snapshot = stats.snapshot(0);
+    expect(snapshot.isolated).toMatchObject({ movedIn: 2, invariantFailures: 1, movedOut: 0 });
+    expect(snapshot.withdrawals).toMatchObject({ withdrawn: 4, invariantFailures: 0 });
+    expect(snapshot.vault).toMatchObject({ claimed: 1, invariantFailures: 0 });
+    expect(snapshot.exits.invariantFailures).toBe(0);
+  });
+});

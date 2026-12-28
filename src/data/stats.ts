@@ -1,5 +1,8 @@
 import { isBotTrader } from "../bots/bot-traders.js";
 import type { ExitCounter } from "../bots/exit-trader.js";
+import type { IsolatedCounter } from "../bots/isolated-trader.js";
+import type { VaultCounter } from "../bots/vault-depositor.js";
+import type { WithdrawerCounter } from "../bots/withdrawer.js";
 import { mulDivScale } from "../engine/money.js";
 import type { Fill, TraderKey } from "../engine/types.js";
 import { percentile } from "./percentile.js";
@@ -28,10 +31,22 @@ export interface PublicStats {
   botOrdersOutcomeUnknown: UnknownOutcomes;
   botOrdersCutAtLimit: CutOrders;
   exits: ExitCounts;
+  isolated: IsolatedCounts;
+  withdrawals: WithdrawalCounts;
+  vault: VaultCounts;
 }
 
 /** What the exit traders did with their take profits and stop losses, and the listings that broke an invariant. Not persisted. */
 type ExitCounts = Record<ExitCounter, number>;
+
+/** What the isolated traders did with their buckets, and the reads that broke an invariant. Not persisted. */
+type IsolatedCounts = Record<IsolatedCounter, number>;
+
+/** What the withdrawers paid in and took out, how the profit wait met them, and the reads that broke an invariant. Not persisted. */
+type WithdrawalCounts = Record<WithdrawerCounter, number>;
+
+/** What the vault depositors asked of the maker vault, and the closes and claims that broke an invariant. Not persisted. */
+type VaultCounts = Record<VaultCounter, number>;
 
 /** Bot orders whose remainder the program cancelled at the most fills one order makes, or the most resting orders it walks past. Not persisted. */
 interface CutOrders {
@@ -110,6 +125,30 @@ export class StatsTracker {
     listed: 0,
     invariantFailures: 0,
   };
+  private readonly isolated: IsolatedCounts = {
+    switched: 0,
+    movedIn: 0,
+    movedOut: 0,
+    overdrawRefused: 0,
+    traded: 0,
+    reconciled: 0,
+    invariantFailures: 0,
+  };
+  private readonly withdrawals: WithdrawalCounts = {
+    deposited: 0,
+    traded: 0,
+    withdrawn: 0,
+    profitWaitRefused: 0,
+    profitWaitPassed: 0,
+    invariantFailures: 0,
+  };
+  private readonly vault: VaultCounts = {
+    requested: 0,
+    closed: 0,
+    settled: 0,
+    claimed: 0,
+    invariantFailures: 0,
+  };
   private readonly unknown: UnknownOutcomes = {
     total: 0,
     settledExecutedLate: 0,
@@ -151,6 +190,18 @@ export class StatsTracker {
 
   recordExits(counter: ExitCounter, by: number): void {
     this.exits[counter] += by;
+  }
+
+  recordIsolated(counter: IsolatedCounter, by: number): void {
+    this.isolated[counter] += by;
+  }
+
+  recordWithdrawals(counter: WithdrawerCounter, by: number): void {
+    this.withdrawals[counter] += by;
+  }
+
+  recordVault(counter: VaultCounter, by: number): void {
+    this.vault[counter] += by;
   }
 
   recordBotOrderSettled(executedLate: boolean): void {
@@ -201,6 +252,9 @@ export class StatsTracker {
       botOrdersOutcomeUnknown: { ...this.unknown },
       botOrdersCutAtLimit: { ...this.cut },
       exits: { ...this.exits },
+      isolated: { ...this.isolated },
+      withdrawals: { ...this.withdrawals },
+      vault: { ...this.vault },
       tradersTotal: this.userTraders.size + this.botTraders.size,
       latency: {
         medianMs: percentile(sorted, 0.5),

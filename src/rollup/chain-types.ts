@@ -118,6 +118,9 @@ export interface PlaceOutcome {
   /** Only with `cancelled`: the limit the program cut the order at. The order ran as the program meant it to, and the rest may be sent again. */
   cutAt?: PlaceCut;
   filled: bigint;
+  /** What the fills came to at their prices, in collateral atoms, and the fee the order paid. Only when something filled. */
+  filledNotional?: bigint;
+  fee?: bigint;
   rested: bigint;
   /** The sequence number the program gave the resting remainder, which a cancel names it by. Only when something rests. */
   orderSeq?: bigint;

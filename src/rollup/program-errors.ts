@@ -158,6 +158,29 @@ const PROGRAM_ERROR_NAMES: Record<number, string> = {
   6179: "ExchangeNotPaused",
   6180: "TooManyPerpMarkets",
   6181: "MarketNotRebound",
+  6182: "VaultTableFull",
+  6194: "FeatureGateClosed",
+  6235: "MarginModeLocked",
+  6236: "IsolatedNeedsInlineSlot",
+  6237: "IsolatedBucketShort",
+  6238: "IsolatedDebtOutstanding",
+  6239: "NotIsolated",
+  6240: "IsolatedInflowClosed",
+  6241: "SharedBudgetIsolated",
+  6250: "VaultNotBootstrapped",
+  6253: "VaultClosed",
+  6254: "VaultNotAllowed",
+  6255: "VaultBelowMin",
+  6256: "VaultCapTotal",
+  6257: "VaultCapHolder",
+  6258: "VaultNothingPending",
+  6259: "VaultInsufficientShares",
+  6260: "VaultSeat",
+  6261: "VaultCutoff",
+  6264: "VaultSeatWouldEmpty",
+  6311: "ProfitWaiting",
+  6312: "LossSettingsInvalid",
+  6313: "PrincipalUnnamed",
   [OWNER_TRANSACTION_ERROR.invalidProof]: "InvalidOwnerProof",
   [OWNER_TRANSACTION_ERROR.wrongNonce]: "WrongOwnerNonce",
   [OWNER_TRANSACTION_ERROR.expiryTooFar]: "OwnerExpiryTooFar",
@@ -231,6 +254,15 @@ export const GATE_MISSING_ERROR = 6103;
 
 /** `BelowRent`: a payment is below the rent the account it creates needs. */
 export const BELOW_RENT_ERROR = 6106;
+
+/** `IsolatedBucketShort`: a move out of an isolated bucket above its cash, or below its initial margin. */
+export const ISOLATED_BUCKET_SHORT_ERROR = 6237;
+
+/** `ProfitWaiting`: while profit waits, a withdrawal above the seat's principal. */
+export const PROFIT_WAITING_ERROR = 6311;
+
+/** `VaultNothingPending`: a vault call that finds nothing of the holder's to act on, such as a claim with nothing owed. */
+export const VAULT_NOTHING_PENDING_ERROR = 6258;
 const SEAT_REFUSAL_TEXT: Record<number, string> = {
   [SLOTS_FULL_ERROR]:
     "this account already holds positions or orders on four markets, and a fifth needs a free slot. Nothing changed: close a position or cancel the orders on one market first",
