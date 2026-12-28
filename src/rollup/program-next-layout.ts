@@ -1,7 +1,7 @@
 /**
  * The shared-budget layout of the exchange program, over the order book client package: the
- * builders the house seat signs with, and the reads and calls of `ProgramChain` that the maker's
- * adapter needs. With `program.ts` it is one of the two modules that import the package; everything
+ * builders the house seat and the exit traders sign with, the reads and calls of `ProgramChain`
+ * that the maker's adapter needs, and the market an exit trader trades. With `program.ts` it is one of the two modules that import the package; everything
  * else sees plain types.
  */
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
@@ -30,12 +30,21 @@ import {
   riskRowOf,
   viewOverflow,
   type Exchange,
+  type ExitSpec,
   type MarketParams,
   type OrderInput,
   type OrderKeyCall,
+  type PlaceOrderV4Call,
   type RiskRow,
   type Root4,
 } from "@noirwire/orderbook";
+import type { ExitListing, ExitOrder, ExitReplaced } from "../bots/exit-book.js";
+import type {
+  ExitChain,
+  ExitMarket,
+  ExitTraderOrder,
+  ExitTraderPlaced,
+} from "../bots/exit-trader.js";
 import {
   type ChainMarketReading,
   type ChainOrderReading,
@@ -45,6 +54,7 @@ import {
   type ProgramChain,
 } from "../markets/program-chain.js";
 import { type LayoutFacts } from "../markets/program-layout-check.js";
+import { executed } from "./chain-types.js";
 import {
   NO_ROOT_RECORD_ERROR,
   isWindingDown,
@@ -69,14 +79,12 @@ const ORDER_INVALID_CODE: Record<string, number> = {
 const SETTINGS_KEPT_MS = 30_000;
 
 /**
- * What the house seat signs with on the shared-budget layout: an order is a shared order of the
- * seat's budget, valued against the risk pages of every perpetual market, and the cancels and the
- * sync of its view are the next layout's. `use` is set once the seat and the pages are read.
+ * What a seat signs with on the next layout: the cancels and the sync of its view are the next
+ * layout's, and its calls are valued against the pages the root record lists, set by `pages` once
+ * they are read.
  */
-export class SharedMakerCalls extends Instructions {
-  private readonly next: InstructionsV4;
-  private readonly vault: VaultInstructionsV4;
-  private seat = -1;
+export class NextLayoutCalls extends Instructions {
+  protected readonly next: InstructionsV4;
   private riskPages: number[] = [];
   private poolPages: number[] | undefined;
   private extended: number[] = [];
@@ -84,7 +92,11 @@ export class SharedMakerCalls extends Instructions {
   constructor(programId: PublicKey) {
     super(programId);
     this.next = new InstructionsV4(programId);
-    this.vault = new VaultInstructionsV4(programId);
+  }
+
+  /** The next layout's accounts: its root record, its risk pages. */
+  get nextAddresses(): InstructionsV4["next"] {
+    return this.next.next;
   }
 
   /** The pages the exchange's calls are valued against, and the markets with an extension, as the root record lists them. */
@@ -94,22 +106,14 @@ export class SharedMakerCalls extends Instructions {
     this.extended = extended;
   }
 
-  seatedAt(seat: number): void {
-    this.seat = seat;
-  }
-
-  override placeOrder(call: OrderKeyCall, order: OrderInput): TransactionInstruction {
-    if (this.seat < 0) throw new Error("the house seat has not been read yet");
-    return this.vault.placeSharedOrder(
-      {
-        ...call,
-        riskPages: this.riskPages,
-        poolPages: this.poolPages,
-        withExt: this.extended.includes(call.marketId),
-      },
-      this.seat,
-      order,
-    );
+  /** `call` valued against the risk pages of every perpetual market, with the pool and the market's extension. */
+  protected valued(call: OrderKeyCall): PlaceOrderV4Call {
+    return {
+      ...call,
+      riskPages: this.riskPages,
+      poolPages: this.poolPages,
+      withExt: this.extended.includes(call.marketId),
+    };
   }
 
   override cancelOrder(call: OrderKeyCall, orderSeq: bigint): TransactionInstruction {
@@ -125,6 +129,47 @@ export class SharedMakerCalls extends Instructions {
   }
 }
 
+/**
+ * What the house seat signs with on the shared-budget layout: an order is a shared order of the
+ * seat's budget. `seatedAt` is set once the seat is read.
+ */
+export class SharedMakerCalls extends NextLayoutCalls {
+  private readonly vault: VaultInstructionsV4;
+  private seat = -1;
+
+  constructor(programId: PublicKey) {
+    super(programId);
+    this.vault = new VaultInstructionsV4(programId);
+  }
+
+  seatedAt(seat: number): void {
+    this.seat = seat;
+  }
+
+  override placeOrder(call: OrderKeyCall, order: OrderInput): TransactionInstruction {
+    if (this.seat < 0) throw new Error("the house seat has not been read yet");
+    return this.vault.placeSharedOrder(this.valued(call), this.seat, order);
+  }
+}
+
+/** An order that carries take profits and stop losses, which the client hands on to the builder untouched. */
+export type OrderWithExits = OrderInput & { exits?: ExitSpec[] };
+
+/**
+ * What a seat of its own signs with on the next layout: an order may carry exits, and the cancel
+ * of one trigger names the exit by its handle, in place of the kind the client's call carries.
+ */
+export class ExitTraderCalls extends NextLayoutCalls {
+  override placeOrder(call: OrderKeyCall, order: OrderWithExits): TransactionInstruction {
+    const { exits, ...plain } = order;
+    return this.next.placeOrder(this.valued(call), plain, exits);
+  }
+
+  override cancelTrigger(call: OrderKeyCall, handle: number): TransactionInstruction {
+    return this.next.cancelTrigger(this.valued(call), BigInt(handle));
+  }
+}
+
 const perpIdsOf = (root: Root4): number[] =>
   Array.from({ length: 64 }, (_, id) => id).filter((id) => (root.perpMask >> BigInt(id)) & 1n);
 
@@ -136,6 +181,51 @@ interface Rows {
   root: Root4;
   rows: Map<number, RiskRow>;
 }
+
+/**
+ * The root record and the risk rows of `marketIds` and of every perpetual market, read through
+ * `trader`. The pages they are on are handed to `calls`, which values its calls against them.
+ */
+const rowsOf = async (
+  trader: ProgramTrader,
+  marketIds: readonly number[],
+  calls: NextLayoutCalls,
+): Promise<Rows> => {
+  const rootData = await trader.account(calls.nextAddresses.root4);
+  if (!rootData) throw new Error(NO_ROOT_RECORD_ERROR);
+  const root = decodeRoot4(rootData);
+  const riskPages = riskPagesOf(perpIdsOf(root));
+  const pages = await Promise.all(
+    riskPages.map(async (page) => {
+      const data = await trader.account(calls.nextAddresses.riskPage(page));
+      if (!data) throw new Error(`risk page ${page} is missing`);
+      return decodeRiskPage(data);
+    }),
+  );
+  calls.pages(
+    riskPages,
+    root.homePages > 0 ? POOL_PAGE_NUMBERS : undefined,
+    marketsWithExt(rootData),
+  );
+  const rows = new Map<number, RiskRow>();
+  for (const marketId of new Set([...marketIds, ...perpIdsOf(root)])) {
+    const page = pages.find((entry) => entry.page === Math.floor(marketId / RISK_ROWS_PER_PAGE));
+    if (page && page.rows[marketId % RISK_ROWS_PER_PAGE])
+      rows.set(marketId, riskRowOf(page, marketId));
+  }
+  return { root, rows };
+};
+
+/** A market's public settings, read now through `trader`. */
+const marketParamsOf = async (
+  trader: ProgramTrader,
+  addresses: Instructions["addresses"],
+  marketId: number,
+): Promise<MarketParams> => {
+  const data = await trader.account(addresses.market(marketId));
+  if (!data) throw new Error(`market ${marketId} is not on the exchange`);
+  return decodeMarket(data).params;
+};
 
 interface NextLayoutOptions {
   trader: ProgramTrader;
@@ -150,17 +240,14 @@ interface NextLayoutOptions {
 export class NextLayoutChain implements ProgramChain {
   private readonly addresses: Instructions["addresses"];
   private readonly vault: VaultInstructionsV4;
-  private readonly roots: InstructionsV4;
   private settings = new Map<number, { readAt: number; params: MarketParams }>();
 
   constructor(
     private readonly options: NextLayoutOptions,
     private readonly calls: SharedMakerCalls,
   ) {
-    const { programId } = options;
-    this.vault = new VaultInstructionsV4(programId);
-    this.roots = new InstructionsV4(programId);
-    this.addresses = this.roots.addresses;
+    this.vault = new VaultInstructionsV4(options.programId);
+    this.addresses = calls.addresses;
   }
 
   private async exchange(): Promise<Exchange> {
@@ -169,39 +256,14 @@ export class NextLayoutChain implements ProgramChain {
     return decodeExchange(data);
   }
 
-  private async rows(): Promise<Rows> {
-    const { trader } = this.options;
-    const rootData = await trader.account(this.roots.next.root4);
-    if (!rootData) throw new Error(NO_ROOT_RECORD_ERROR);
-    const root = decodeRoot4(rootData);
-    const riskPages = riskPagesOf(perpIdsOf(root));
-    const pages = await Promise.all(
-      riskPages.map(async (page) => {
-        const data = await trader.account(this.roots.next.riskPage(page));
-        if (!data) throw new Error(`risk page ${page} is missing`);
-        return decodeRiskPage(data);
-      }),
-    );
-    this.calls.pages(
-      riskPages,
-      root.homePages > 0 ? POOL_PAGE_NUMBERS : undefined,
-      marketsWithExt(rootData),
-    );
-    const rows = new Map<number, RiskRow>();
-    for (const marketId of new Set([...this.options.marketIds, ...perpIdsOf(root)])) {
-      const page = pages.find((entry) => entry.page === Math.floor(marketId / RISK_ROWS_PER_PAGE));
-      if (page && page.rows[marketId % RISK_ROWS_PER_PAGE])
-        rows.set(marketId, riskRowOf(page, marketId));
-    }
-    return { root, rows };
+  private rows(): Promise<Rows> {
+    return rowsOf(this.options.trader, this.options.marketIds, this.calls);
   }
 
   private async params(marketId: number): Promise<MarketParams> {
     const kept = this.settings.get(marketId);
     if (kept && Date.now() - kept.readAt <= SETTINGS_KEPT_MS) return kept.params;
-    const data = await this.options.trader.account(this.addresses.market(marketId));
-    if (!data) throw new Error(`market ${marketId} is not on the exchange`);
-    const { params } = decodeMarket(data);
+    const params = await marketParamsOf(this.options.trader, this.addresses, marketId);
     this.settings.set(marketId, { readAt: Date.now(), params });
     return params;
   }
@@ -421,5 +483,57 @@ export class NextLayoutChain implements ProgramChain {
   async cancelAll(marketId: number): Promise<void> {
     const cancelled = await this.options.trader.cancelAll(marketId);
     if (cancelled === null) throw new Error("the cancel never ran, so the orders may still stand");
+  }
+}
+
+/** One market of an exit trader's seat on the next layout. */
+export class NextLayoutExits implements ExitChain {
+  constructor(
+    private readonly trader: ProgramTrader,
+    private readonly calls: ExitTraderCalls,
+    private readonly marketId: number,
+  ) {}
+
+  async market(): Promise<ExitMarket> {
+    const { marketId } = this;
+    const row = (await rowsOf(this.trader, [marketId], this.calls)).rows.get(marketId);
+    if (!row) throw new Error(`market ${marketId} has no risk row`);
+    const params = await marketParamsOf(this.trader, this.calls.addresses, marketId);
+    return {
+      mark: row.mark,
+      tick: params.tick,
+      minSize: params.minSize,
+      minNotional: params.minNotional,
+    };
+  }
+
+  async place(order: ExitTraderOrder): Promise<ExitTraderPlaced> {
+    const outcome = await this.trader.place(this.marketId, {
+      ...order,
+      type: "ioc",
+      secret: newOrderSecret(),
+    });
+    return {
+      filled: outcome.filled,
+      cut: outcome.cutAt !== undefined,
+      ...(outcome.exits ? { exits: outcome.exits } : {}),
+      ...(executed(outcome) ? {} : { refused: outcome.reason ?? outcome.status }),
+    };
+  }
+
+  list(): Promise<ExitListing> {
+    return this.trader.listExits(this.marketId);
+  }
+
+  replace(handle: bigint, exit: ExitOrder): Promise<ExitReplaced> {
+    return this.trader.replaceExit(this.marketId, handle, exit);
+  }
+
+  cancel(handle: bigint): Promise<boolean> {
+    return this.trader.cancelExit(this.marketId, handle);
+  }
+
+  cancelAll(): Promise<number> {
+    return this.trader.cancelExits(this.marketId);
   }
 }

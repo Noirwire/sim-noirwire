@@ -265,3 +265,16 @@ export const programErrorName = (code: number): string =>
 
 /** `Name (number)`, as a log line names a program error. */
 export const programErrorLabel = (code: number): string => `${programErrorName(code)} (${code})`;
+
+/** The engine's names for what a refused exit's result records in its code, on the next layout. */
+const EXIT_REFUSAL_NAMES: Record<number, string> = {
+  203: "ExitInvalid",
+  204: "ExitLimit",
+  205: "ExitNotFound",
+  208: "HeapBestEffortFull",
+  209: "ExitOnClosingOrder",
+};
+
+/** `Name (code)`, as a log line names the refusal of an exit. */
+export const exitRefusalLabel = (code: number): string =>
+  `${EXIT_REFUSAL_NAMES[code] ?? "unnamed refusal"} (${code})`;

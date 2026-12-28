@@ -41,6 +41,7 @@ const TEST_SETTINGS: TestSettings[] = [
     prefix: "NOISE_TAKER_",
   },
   { what: "the test liquidator", names: [], prefix: "LIQUIDATOR_", except: "LIQUIDATOR_ENABLED" },
+  { what: "the exit traders", names: [], prefix: "EXIT_TRADER" },
 ];
 
 /** What mainnet reads from a mounted file only, so it never sits in an environment variable. */

@@ -325,6 +325,11 @@ export const openBots = async (
   const takers: NoiseTaker[] = [];
   const hedges: { market: string; controller: HedgeController }[] = [];
   const ledgers: { market: string; ledger: MakerLedger }[] = [];
+  if (config.EXIT_TRADERS > 0 && !config.HOUSE_MAKER_PROGRAM_LAYOUT) {
+    throw new Error(
+      "EXIT_TRADERS runs only beside the house maker on the program layout: set HOUSE_MAKER_PROGRAM_LAYOUT=1, or EXIT_TRADERS=0.",
+    );
+  }
   if (config.HOUSE_MAKER_PROGRAM_LAYOUT) {
     const programConfig = programMakerConfigOf(config);
     assertProgramMakerConfig(programConfig);

@@ -3,6 +3,7 @@
  * the program's own units (a price in quote atoms per lot, a size in lots),
  * with nothing of the client package's types in them.
  */
+import type { ExitOrder, ExitSet } from "../bots/exit-book.js";
 
 export type ChainSide = "buy" | "sell";
 export type ChainOrderType = "limit" | "postOnly" | "ioc" | "market";
@@ -97,6 +98,8 @@ export interface ChainOrder {
   secret: Uint8Array;
   /** Unix seconds after which a resting remainder is void; none when absent. */
   restingExpirySeconds?: number;
+  /** Take profits and stop losses sent with the order, on what it opens: the next layout only. */
+  exits?: ExitOrder[];
 }
 
 /**
@@ -120,6 +123,8 @@ export interface PlaceOutcome {
   orderSeq?: bigint;
   /** From the send to the result showing in the trader's private view, as the client timed it. */
   sendToResultMs: number;
+  /** One entry per exit the order carried, in the order given, when the view still held them all. */
+  exits?: ExitSet[];
   reason?: string;
   /** Only with `failed`: the program's error number (6000 and up, as it reports them), when it gave one. */
   programError?: number;

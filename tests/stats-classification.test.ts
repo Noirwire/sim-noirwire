@@ -85,3 +85,23 @@ describe("bot orders the program cut at a limit", () => {
     expect(snapshot.botOrdersOutcomeUnknown.total).toBe(0);
   });
 });
+
+describe("the exit traders' counters", () => {
+  it("start at zero and add up what each trader counts", () => {
+    const stats = new StatsTracker();
+    expect(stats.snapshot(0).exits).toEqual({
+      set: 0,
+      replaced: 0,
+      cancelled: 0,
+      fired: 0,
+      listed: 0,
+      invariantFailures: 0,
+    });
+
+    stats.recordExits("set", 5);
+    stats.recordExits("set", 3);
+    stats.recordExits("invariantFailures", 1);
+
+    expect(stats.snapshot(0).exits).toMatchObject({ set: 8, invariantFailures: 1, fired: 0 });
+  });
+});

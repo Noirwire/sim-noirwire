@@ -1,5 +1,5 @@
 import type { MarketId, Side } from "../engine/types.js";
-import { BPS_PER_WHOLE, minBigInt } from "../engine/money.js";
+import { BPS_PER_WHOLE, ceilDiv, minBigInt } from "../engine/money.js";
 
 /** Every price and size is in the repo's scaled units, as a bigint. Nothing here uses floating point. */
 
@@ -116,9 +116,6 @@ export interface SizePrice {
   /** The average price against the reference price in whole basis points, positive when worse for the user. Null without a fill or a reference price. */
   slippageBps: bigint | null;
 }
-
-/** Integer division of `a` by a positive `b`, rounded toward plus infinity. */
-const ceilDiv = (a: bigint, b: bigint): bigint => a / b + (a % b > 0n ? 1n : 0n);
 
 /**
  * The price for `size` on `side`. A buyer walks the asks, a seller the bids, best level first,

@@ -16,6 +16,7 @@ export const registerStatsRoute = (app: FastifyInstance, ctx: AppContext): void 
         ? {
             botOrdersOutcomeUnknown: stats.botOrdersOutcomeUnknown,
             botOrdersCutAtLimit: stats.botOrdersCutAtLimit,
+            exits: stats.exits,
           }
         : {}),
       ...(ctx.seatOccupancy ? { seats: ctx.seatOccupancy() } : {}),

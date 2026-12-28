@@ -26,6 +26,31 @@ describe("the program layout switch", () => {
   });
 });
 
+describe("the exit traders", () => {
+  it("are off by default", () => {
+    const config = loadConfig({});
+    expect(config.EXIT_TRADERS).toBe(0);
+    expect(config.EXIT_TRADER_INTERVAL_MS).toBe(5_000);
+  });
+
+  it("are turned on with a count and a pace", () => {
+    const config = loadConfig({ EXIT_TRADERS: "3", EXIT_TRADER_INTERVAL_MS: "2000" });
+    expect(config.EXIT_TRADERS).toBe(3);
+    expect(config.EXIT_TRADER_INTERVAL_MS).toBe(2_000);
+  });
+
+  it("refuse a count that is not a whole number of traders", () => {
+    expect(() => loadConfig({ EXIT_TRADERS: "-1" })).toThrow("EXIT_TRADERS");
+    expect(() => loadConfig({ EXIT_TRADERS: "1.5" })).toThrow("EXIT_TRADERS");
+  });
+
+  it("never run on mainnet", () => {
+    expect(() => loadConfig({ NETWORK: "mainnet", EXIT_TRADERS: "1" })).toThrow(
+      "EXIT_TRADERS is set. It configures the exit traders, which never runs on mainnet.",
+    );
+  });
+});
+
 describe("starting the bots with the switch on", () => {
   const venue = (): MemoryVenue => new MemoryVenue({ clock: systemClock });
   const env = { VENUE: "memory", NOISE_TAKERS_ENABLED: "0", LIQUIDATOR_ENABLED: "0" };

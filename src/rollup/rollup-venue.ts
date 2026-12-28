@@ -14,6 +14,7 @@ import type {
 } from "../engine/types.js";
 import {
   ORDER_EXPIRY_TOO_NEAR,
+  placeWithFollowUps,
   rejectedOrder,
   unknownOrder,
   unrunOrder,
@@ -77,22 +78,16 @@ export const SETTLEMENT_DEADLINE_MS = 30_000;
  * answer after that is dropped: the order is never reported as placed by it.
  */
 export const PLACE_DEADLINE_MS = 20_000;
-/**
- * How many more orders follow one the program cut at a limit. The program fills at most eight
- * resting orders in one order, so a sweep of a deep book takes a few.
- */
-export const ORDER_FOLLOW_UPS = 4;
 /** The program gives a bot's order no tag: its fills are recognised by receipt instead. */
 const NO_TAG = 0n;
 
 /** One order as the program took it, and the limit it was cut at, if any. */
 type PlacedOnce = PlaceResult & { cutAt?: PlaceCut };
 
-/** The result of `order` once `next` was sent for the rest of it, after `filled` of it had been filled. */
-const withFollowUp = (order: NewOrder, filled: bigint, next: PlacedOnce): PlacedOnce => {
-  const total = filled + next.filledSize;
-  const status = total >= order.size ? "filled" : total > 0n ? "partiallyFilled" : next.status;
-  return { ...next, status, filledSize: total, remainingSize: order.size - total };
+/** The result of `order` once follow-ups were sent for the rest of it: `filled` of it in all, `last` being the last of them. */
+const withFollowUps = (order: NewOrder, filled: bigint, last: PlacedOnce): PlacedOnce => {
+  const status = filled >= order.size ? "filled" : filled > 0n ? "partiallyFilled" : last.status;
+  return { ...last, status, filledSize: filled, remainingSize: order.size - filled };
 };
 
 export interface RollupFill {
@@ -452,13 +447,12 @@ export class RollupVenue implements Venue {
 
   /** The order, and the rest of it as follow-up orders for as long as the program cuts it at a limit with something filled. */
   async placeOrder(trader: TraderKey, order: NewOrder): Promise<PlaceResult> {
-    let placed = await this.placeOnce(trader, order);
-    for (let followUp = 0; followUp < ORDER_FOLLOW_UPS; followUp += 1) {
-      if (!placed.cutAt || placed.filledSize === 0n || placed.remainingSize <= 0n) break;
-      const next = await this.placeOnce(trader, { ...order, size: placed.remainingSize });
-      placed = withFollowUp(order, placed.filledSize, next);
-    }
-    const { cutAt: _cutAt, ...result } = placed;
+    const { last, filled, followedUp } = await placeWithFollowUps(
+      order.size,
+      (size) => this.placeOnce(trader, { ...order, size }),
+      (placed) => ({ filled: placed.filledSize, cut: placed.cutAt !== undefined }),
+    );
+    const { cutAt: _cutAt, ...result } = followedUp ? withFollowUps(order, filled, last) : last;
     return result;
   }
 

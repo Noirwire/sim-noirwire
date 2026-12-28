@@ -2,11 +2,11 @@ import { Keypair } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MARKETS } from "../src/engine/markets.js";
 import type { NewOrder } from "../src/engine/types.js";
+import { ORDER_FOLLOW_UPS } from "../src/engine/venue-orders.js";
 import type { ChainMarket, PlaceOutcome } from "../src/rollup/chain-types.js";
 import { RollupMarket } from "../src/rollup/rollup-market.js";
 import {
   RollupVenue,
-  ORDER_FOLLOW_UPS,
   PLACE_DEADLINE_MS,
   type RollupVenueOptions,
   SETTLEMENT_DEADLINE_MS,

@@ -1,4 +1,5 @@
 import { isBotTrader } from "../bots/bot-traders.js";
+import type { ExitCounter } from "../bots/exit-trader.js";
 import { mulDivScale } from "../engine/money.js";
 import type { Fill, TraderKey } from "../engine/types.js";
 import { percentile } from "./percentile.js";
@@ -26,7 +27,11 @@ export interface PublicStats {
   updatedAtMs: number;
   botOrdersOutcomeUnknown: UnknownOutcomes;
   botOrdersCutAtLimit: CutOrders;
+  exits: ExitCounts;
 }
+
+/** What the exit traders did with their take profits and stop losses, and the listings that broke an invariant. Not persisted. */
+type ExitCounts = Record<ExitCounter, number>;
 
 /** Bot orders whose remainder the program cancelled at the most fills one order makes, or the most resting orders it walks past. Not persisted. */
 interface CutOrders {
@@ -97,6 +102,14 @@ export class StatsTracker {
   private readonly botCounters = emptyCounters();
   private readonly latencyMs: number[] = [];
   private readonly cut: CutOrders = { fillLimit: 0, walkLimit: 0 };
+  private readonly exits: ExitCounts = {
+    set: 0,
+    replaced: 0,
+    cancelled: 0,
+    fired: 0,
+    listed: 0,
+    invariantFailures: 0,
+  };
   private readonly unknown: UnknownOutcomes = {
     total: 0,
     settledExecutedLate: 0,
@@ -134,6 +147,10 @@ export class StatsTracker {
   /** A bot's order the program cut at a limit: an ordinary outcome, counted apart from the unknown ones. */
   recordBotOrderCut(limit: keyof CutOrders): void {
     this.cut[limit] += 1;
+  }
+
+  recordExits(counter: ExitCounter, by: number): void {
+    this.exits[counter] += by;
   }
 
   recordBotOrderSettled(executedLate: boolean): void {
@@ -183,6 +200,7 @@ export class StatsTracker {
       bot: { ...this.botCounters },
       botOrdersOutcomeUnknown: { ...this.unknown },
       botOrdersCutAtLimit: { ...this.cut },
+      exits: { ...this.exits },
       tradersTotal: this.userTraders.size + this.botTraders.size,
       latency: {
         medianMs: percentile(sorted, 0.5),

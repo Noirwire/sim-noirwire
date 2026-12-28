@@ -3,7 +3,7 @@ import type { TraderKey } from "../engine/types.js";
 import type { DepositTarget, KeyCheckpoint } from "./chain-types.js";
 import type { Session } from "./connections.js";
 import type { Generation } from "./generation.js";
-import type { SharedMakerCalls } from "./program-next-layout.js";
+import type { NextLayoutCalls } from "./program-next-layout.js";
 import type { GateAccess, KeyReset, Program, ProgramTrader } from "./program.js";
 import type { RollupSettings } from "./settings.js";
 import { COLLATERAL_TOKEN, deployedToken } from "./tokens.js";
@@ -16,8 +16,8 @@ export interface BotSpec {
   tradesPerps: boolean;
   /** Holds its nUSD in the spot balance as well. */
   tradesSpot: boolean;
-  /** What the bot signs with where it is not the current layout's builders: the house seat's shared orders. */
-  calls?: SharedMakerCalls;
+  /** What the bot signs with on the next layout: the house seat's shared orders, or an exit trader's orders and exits. */
+  calls?: NextLayoutCalls;
 }
 
 /** The longest a signed call can still land: the program takes an expiry 60 s ahead at most, and a margin. */

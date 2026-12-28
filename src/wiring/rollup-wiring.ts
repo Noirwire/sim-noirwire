@@ -1,21 +1,28 @@
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import {
+  exitTraderKey,
   houseSeatTraderKey,
   liquidatorTraderKey,
   makerTraderKey,
   takerTraderKey,
 } from "../bots/bot-traders.js";
+import type { ExitCounter } from "../bots/exit-trader.js";
 import { programMakerConfigOf } from "../config/program-maker.js";
 import { layoutProblems } from "../markets/program-layout-check.js";
-import { NextLayoutChain, SharedMakerCalls } from "../rollup/program-next-layout.js";
+import {
+  ExitTraderCalls,
+  NextLayoutChain,
+  NextLayoutExits,
+  SharedMakerCalls,
+} from "../rollup/program-next-layout.js";
 import { type Config, isMainnet, questSettings, requiresKeyCheckpoint } from "../config/config.js";
 import { runsMaker, servesAccountDesk, servesMarketData } from "../config/role.js";
 import type { SnapshotData } from "../data/snapshot.js";
 import { systemClock } from "../engine/clock.js";
 import type { MarketConfig } from "../engine/markets.js";
 import { enabledMarkets } from "../markets/enabled-markets.js";
-import { divScale, roundUpToStep } from "../engine/money.js";
+import { SCALE, divScale, roundUpToStep } from "../engine/money.js";
 import type { Venue } from "../engine/types.js";
 import { placingOrdersThrough } from "../engine/venue-orders.js";
 import { STILL_STARTING, VenueNotReady } from "../engine/venue-not-ready.js";
@@ -63,6 +70,9 @@ export interface RollupWiringOptions {
 }
 
 type BotRole = Omit<BotSpec, "owner">;
+
+/** What each exit trader's seat is topped up to: room for a position at ten times its market's smallest order. */
+const EXIT_TRADER_NUSD = 2_000n * SCALE;
 
 const NOT_CONNECTED: Readiness = {
   connected: false,
@@ -169,15 +179,16 @@ const questServiceFor = (
 };
 
 /**
- * One maker per market, or the one house seat on the shared-budget layout, then the takers and the
- * liquidator when they run: each a trader with a seat of its own. A bot's seed is its place in this
- * list, so the makers keep theirs whichever of the others run.
+ * One maker per market, or the one house seat on the shared-budget layout, then the takers, the
+ * liquidator and the exit traders when they run: each a trader with a seat of its own. A bot's seed
+ * is its place in this list, so the makers keep theirs whichever of the others run.
  */
 const botRoles = (
   markets: readonly MarketConfig[],
   takerKeys: string[],
   liquidator: boolean,
-  houseSeatCalls?: SharedMakerCalls,
+  houseSeatCalls: SharedMakerCalls | undefined,
+  exitTraders: BotRole[],
 ): BotRole[] => [
   ...(houseSeatCalls
     ? [{ key: houseSeatTraderKey, tradesPerps: true, tradesSpot: false, calls: houseSeatCalls }]
@@ -188,6 +199,7 @@ const botRoles = (
       }))),
   ...takerKeys.map((key) => ({ key, tradesPerps: true, tradesSpot: true })),
   ...(liquidator ? [{ key: liquidatorTraderKey, tradesPerps: true, tradesSpot: false }] : []),
+  ...exitTraders,
 ];
 
 /**
@@ -211,11 +223,11 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
   if (
     makerHere &&
     !deployment.faucet &&
-    (config.NOISE_TAKERS_ENABLED || config.LIQUIDATOR_ENABLED)
+    (config.NOISE_TAKERS_ENABLED || config.LIQUIDATOR_ENABLED || config.EXIT_TRADERS > 0)
   ) {
     throw new Error(
       "this deployment has no faucet, so only the house makers can run on it: " +
-        "set NOISE_TAKERS_ENABLED=0 and LIQUIDATOR_ENABLED=0",
+        "set NOISE_TAKERS_ENABLED=0, LIQUIDATOR_ENABLED=0 and EXIT_TRADERS=0",
     );
   }
   const takerKeys =
@@ -227,8 +239,17 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
     makerHere && config.HOUSE_MAKER_PROGRAM_LAYOUT
       ? new SharedMakerCalls(new PublicKey(deployment.programId))
       : undefined;
+  const exitCalls = houseSeatCalls && new ExitTraderCalls(new PublicKey(deployment.programId));
+  const exitTraderRoles = exitCalls
+    ? Array.from({ length: config.EXIT_TRADERS }, (_, at) => ({
+        key: exitTraderKey(at),
+        tradesPerps: true,
+        tradesSpot: false,
+        calls: exitCalls,
+      }))
+    : [];
   const roles = makerHere
-    ? botRoles(markets, takerKeys, config.LIQUIDATOR_ENABLED, houseSeatCalls)
+    ? botRoles(markets, takerKeys, config.LIQUIDATOR_ENABLED, houseSeatCalls, exitTraderRoles)
     : [];
   const settings = loadRollupSettings(config, deployment, roles.length, role);
   // On mainnet the private endpoints may carry a key: no log line or answer repeats one.
@@ -363,6 +384,10 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
       await venue.openTrader(liquidatorTraderKey);
       await venue.deposit(liquidatorTraderKey, "nUSD", config.LIQUIDATOR_STARTING_NUSD);
     }
+    for (const { key } of exitTraderRoles) {
+      await venue.openTrader(key);
+      await venue.deposit(key, "nUSD", EXIT_TRADER_NUSD);
+    }
     // Quotes a previous run left resting would fill unrecognised as a bot's.
     if (!houseSeatCalls) {
       for (const market of markets) await venue.cancelAll(makerTraderKey(market.id), market.id);
@@ -491,6 +516,23 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
           };
         }
       : undefined,
+    exitTraders:
+      exitCalls && exitTraderRoles.length > 0
+        ? async () => {
+            const marketIds = programMakerConfigOf(config).markets.map(({ marketId }) => marketId);
+            return Promise.all(
+              exitTraderRoles.map(async ({ key }, at) => ({
+                key,
+                chain: new NextLayoutExits(
+                  await connected().programTrader(key),
+                  exitCalls,
+                  marketIds[at % marketIds.length]!,
+                ),
+                count: (counter: ExitCounter, by: number) => data.stats.recordExits(counter, by),
+              })),
+            );
+          }
+        : undefined,
     needsFundingUpdater: false,
     snapshotExtras: () => ({
       tapeCursors: rollup?.tapeCursors() ?? snapshot?.tapeCursors ?? {},

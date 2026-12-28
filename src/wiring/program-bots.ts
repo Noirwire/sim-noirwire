@@ -1,8 +1,10 @@
 import { houseSeatTraderKey } from "../bots/bot-traders.js";
+import { ExitTrader } from "../bots/exit-trader.js";
 import { healthPing } from "../bots/health-ping.js";
 import { LossStopLatch, lossStopPath } from "../bots/loss-stop-latch.js";
 import { MakerControl, controlPath } from "../bots/maker-control.js";
 import { ProgramMaker, type RoundReport } from "../bots/program-maker.js";
+import { SeededRandom } from "../bots/rng.js";
 import { type Config } from "../config/config.js";
 import { type ProgramMakerConfig } from "../config/program-maker.js";
 import { systemClock } from "../engine/clock.js";
@@ -22,8 +24,9 @@ const clashWithOtherBots = (config: Config): string | null =>
 
 /**
  * Opens the house seat on the shared-budget layout and returns what runs the program maker: one
- * round per tick, the kill switch and the health ping read the way the per-market makers read them.
- * It refuses to start, naming the admin step, while the exchange is not ready for the seat.
+ * round per tick, the kill switch and the health ping read the way the per-market makers read them,
+ * and a loop for each exit trader. It refuses to start, naming the admin step, while the exchange
+ * is not ready for the seat.
  */
 export const openProgramBots = async (
   config: Config,
@@ -63,6 +66,16 @@ export const openProgramBots = async (
     },
   );
 
+  const exitTraders = ((await wiring.exitTraders?.()) ?? []).map((seat, at) => ({
+    key: seat.key,
+    trader: new ExitTrader(seat.chain, {
+      name: seat.key,
+      random: new SeededRandom(at + 1),
+      count: seat.count,
+      report: (line) => problems.onError(line, null),
+    }),
+  }));
+
   let last: RoundReport | null = null;
   let failure: unknown = null;
   const round = async (): Promise<void> => {
@@ -92,6 +105,14 @@ export const openProgramBots = async (
           round,
           (error) => problems.onError("house maker round", error),
           () => problems.onRecovered("house maker round"),
+        ),
+        ...exitTraders.map(({ key, trader }) =>
+          every(
+            config.EXIT_TRADER_INTERVAL_MS,
+            () => trader.tick(),
+            (error) => problems.onError(`${key} round`, error),
+            () => problems.onRecovered(`${key} round`),
+          ),
         ),
       ];
     },

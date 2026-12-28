@@ -14,6 +14,9 @@ import {
 } from "@solana/web3.js";
 import {
   EXCHANGE_LAYOUT_NEXT,
+  EXIT_KIND,
+  EXIT_VIEW_FLAG,
+  EXIT_WHOLE,
   HOME_PAGES_ON,
   INSURANCE_SEAT,
   Instructions,
@@ -33,6 +36,7 @@ import {
   parseOrderKeyCheckpoint,
   RESULT_STATUS,
   SIDE,
+  TRIGGER_RESULT_KIND,
   TraderClient,
   TransactionFailed,
   associatedTokenAddress,
@@ -52,18 +56,29 @@ import {
   sendAndConfirm,
   signed,
   verifyOwnerSignature,
+  viewOverflow,
   websocketUrl,
   type Exchange,
+  type ExitLine,
+  type ExitSpec,
   type OwnerMessageForm,
   type MarketParams,
   type OrderResult,
   type PriceFeed,
+  type Settled,
   type Stats,
   type Tape,
   type TapeFill,
   type Timing,
   type View,
 } from "@noirwire/orderbook";
+import type {
+  ExitListing,
+  ExitOrder,
+  ExitReplaced,
+  ExitSet,
+  ListedExit,
+} from "../bots/exit-book.js";
 import type {
   ChainExchange,
   ChainFill,
@@ -93,10 +108,11 @@ import { base58Of } from "./base58.js";
 import { backedOffSockets } from "./bot-socket.js";
 import { Session, connectionTo } from "./connections.js";
 import type { Generation } from "./generation.js";
-import type { SharedMakerCalls } from "./program-next-layout.js";
+import type { NextLayoutCalls, OrderWithExits } from "./program-next-layout.js";
 import {
   MAKER_NOT_LISTED_ERROR,
   ORDER_NOT_FOUND_ERROR,
+  exitRefusalLabel,
   programErrorLabel,
   programRefusalText,
 } from "./program-errors.js";
@@ -169,6 +185,57 @@ export const placedAs = (result: OrderResult, timing: Timing): PlaceOutcome => {
     ...(result.rested > 0n ? { orderSeq: result.orderSeq } : {}),
     sendToResultMs: timing.resultAt - timing.sentAt,
   };
+};
+
+const exitSpecOf = (exit: ExitOrder): ExitSpec => ({
+  kind: exit.kind === "takeProfit" ? EXIT_KIND.takeProfit : EXIT_KIND.stopLoss,
+  flags: exit.whole ? EXIT_WHOLE : 0,
+  ...(exit.shareBps === undefined ? {} : { shareBps: exit.shareBps }),
+  ...(exit.lots === undefined ? {} : { size: exit.lots }),
+  trigger: exit.trigger,
+  secret: randomSecret(),
+});
+
+/**
+ * What became of each of the `count` exits an order carried, from the results its view holds:
+ * the order writes one a spec after its own, in the order given. Absent when the view no longer
+ * holds them all.
+ */
+const exitSetsOf = (view: View, clientOrderId: bigint, count: number): ExitSet[] | undefined => {
+  const sets = view.results
+    .filter(
+      (result) =>
+        result.clientOrderId === clientOrderId && result.kind === TRIGGER_RESULT_KIND.setTrigger,
+    )
+    .reverse()
+    .map((result): ExitSet =>
+      result.status === RESULT_STATUS.refused
+        ? { handle: null, refused: exitRefusalLabel(result.code) }
+        : { handle: result.orderSeq === 0n ? null : result.orderSeq },
+    );
+  return sets.length === count ? sets : undefined;
+};
+
+const listedExitOf = (line: ExitLine): ListedExit => ({
+  handle: line.handle,
+  kind: line.kind === EXIT_KIND.takeProfit ? "takeProfit" : "stopLoss",
+  trigger: line.trigger,
+  shareBps: line.shareBps,
+  whole: (line.flags & EXIT_VIEW_FLAG.whole) !== 0,
+  parentDone: (line.flags & EXIT_VIEW_FLAG.parentDone) !== 0,
+  lots: line.lots,
+  executed: line.executed,
+  cum: line.cum,
+});
+
+/** The seat's position on `marketId` in lots as view bytes `data` hold it: in one of its slots, or in the pool. */
+const positionOf = (data: Uint8Array, marketId: number): bigint => {
+  const held = decodeView(data).snapshot.seat.positions.find(
+    (position) => position.marketId === marketId,
+  );
+  if (held) return held.base;
+  const pooled = viewOverflow(data).position;
+  return pooled?.marketId === marketId ? pooled.base : 0n;
 };
 
 const chainFillOf = (fill: TapeFill): ChainFill => ({
@@ -385,8 +452,8 @@ export interface OpenAndFundRequest {
 
 export const NO_ROOT_RECORD_ERROR = "the exchange has no root record: it is not on the next layout";
 
-/** A seat that signs with the shared-budget calls is on the next layout. */
-const layoutOf = (calls: SharedMakerCalls | undefined): ChainLayout => (calls ? "next" : "current");
+/** A seat that signs with the next layout's calls is on the next layout. */
+const layoutOf = (calls: NextLayoutCalls | undefined): ChainLayout => (calls ? "next" : "current");
 
 export class Program {
   readonly programId: PublicKey;
@@ -553,7 +620,7 @@ export class Program {
     owner: string,
     target: DepositTarget,
     amount: bigint,
-    calls?: SharedMakerCalls,
+    calls?: NextLayoutCalls,
   ): Promise<string> {
     if (calls) await this.requireNextLayout(connection);
     const latest = await connection.getLatestBlockhash("confirmed");
@@ -717,7 +784,7 @@ export class Program {
     checkpoint?: KeyCheckpoint,
     life?: Generation,
     keyReset: KeyReset = "replace",
-    calls?: SharedMakerCalls,
+    calls?: NextLayoutCalls,
   ): Promise<ProgramTrader | null> {
     const connection = await this.ownerConnection(rpcUrl, owner, life);
     const account = await connection.getAccountInfo(
@@ -775,7 +842,7 @@ export class Program {
     rpcUrl: string,
     owner: Keypair,
     life?: Generation,
-    calls?: SharedMakerCalls,
+    calls?: NextLayoutCalls,
   ): Promise<KeyCheckpoint | null> {
     const connection = await this.ownerConnection(rpcUrl, owner, life);
     const account = await connection.getAccountInfo(
@@ -801,7 +868,7 @@ export class Program {
     checkpoint?: KeyCheckpoint,
     life?: Generation,
     keyReset: KeyReset = "replace",
-    calls?: SharedMakerCalls,
+    calls?: NextLayoutCalls,
   ): Promise<ProgramTrader> {
     const existing = await this.ownTrader(rpcUrl, owner, checkpoint, life, keyReset, calls);
     if (existing) return existing;
@@ -823,7 +890,7 @@ export class Program {
     rpcUrl: string,
     owner: Keypair,
     life?: Generation,
-    calls?: SharedMakerCalls,
+    calls?: NextLayoutCalls,
   ): Promise<ProgramTrader> {
     const connection = await signedInConnection(rpcUrl, owner, life, true);
     const keys = OrderKeyManager.fresh(orderKeySeedOf(owner));
@@ -950,8 +1017,8 @@ export class ProgramTrader {
     connection: Connection,
     /** The generation it was made for: once it ends the trader sends nothing and refuses every call. */
     private readonly life?: Generation,
-    /** The builders the client signs with on the next layout: the house seat's shared orders. */
-    private readonly calls?: SharedMakerCalls,
+    /** The builders the client signs with on the next layout: the house seat's shared orders, or an exit trader's orders and exits. */
+    private readonly calls?: NextLayoutCalls,
   ) {
     this.client = this.clientOn(connection);
   }
@@ -1090,10 +1157,21 @@ export class ProgramTrader {
     return this.run(async (client) => seatViewOf(await client.view()), false);
   }
 
-  /** The client names every perp market the exchange has in each order, for the margin check. */
+  /**
+   * The client names every perp market the exchange has in each order, for the margin check. The
+   * exits an order carries reach the builder through the client untouched, so only a trader that
+   * signs with `ExitTraderCalls` sends them.
+   */
   place(marketId: number, order: ChainOrder): Promise<PlaceOutcome> {
+    const exits = order.exits?.length ? order.exits.map(exitSpecOf) : undefined;
+    const settledAs = (settled: Settled): PlaceOutcome => {
+      if (settled.outcome === "expired") return EXPIRED;
+      const outcome = placedAs(settled.result, settled);
+      const sets = exits && exitSetsOf(settled.view, settled.clientOrderId, exits.length);
+      return sets ? { ...outcome, exits: sets } : outcome;
+    };
     return this.run(async (client): Promise<PlaceOutcome> => {
-      const placed = await client.placeOrder(marketId, {
+      const input: OrderWithExits = {
         side: sideCode(order.side),
         orderType: ORDER_TYPE_CODE[order.type],
         price: order.price,
@@ -1104,14 +1182,11 @@ export class ProgramTrader {
           order.restingExpirySeconds === undefined
             ? NO_RESTING_EXPIRY
             : BigInt(order.restingExpirySeconds),
-      });
-      if (placed.outcome === "expired") return EXPIRED;
-      if (placed.outcome === "placed") return placedAs(placed.result, placed);
-      return this.unknownUntil(
-        placed.settled.then((settled) =>
-          settled.outcome === "placed" ? placedAs(settled.result, settled) : EXPIRED,
-        ),
-      );
+        ...(exits ? { exits } : {}),
+      };
+      const placed = await client.placeOrder(marketId, input);
+      if (placed.outcome === "unknown") return this.unknownUntil(placed.settled.then(settledAs));
+      return settledAs(placed);
     }).catch((error: unknown): PlaceOutcome => {
       if (error instanceof OutcomeUnknown) {
         if (error.cause !== undefined) this.signInAgain = true;
@@ -1175,6 +1250,61 @@ export class ProgramTrader {
   /** Brings the view's seat copy up to date. False when the instruction never ran. */
   sync(marketId: number): Promise<boolean> {
     return this.run(async (client) => (await this.resultOf(client.syncView(marketId))) !== null);
+  }
+
+  /** The result of an exit call, which throws when it never ran: what the seat holds is then not known. */
+  private async exitResultOf(call: Promise<OrderResult>, what: string): Promise<OrderResult> {
+    const result = await this.resultOf(call);
+    if (result === null) throw new Error(`${what} never ran`);
+    return result;
+  }
+
+  /** The live exits of the seat's position on `marketId`, and the position, both as the listing wrote them into the view. */
+  listExits(marketId: number): Promise<ExitListing> {
+    return this.run(async (client) => {
+      const listed = await client.listExits(marketId);
+      const view = await client.reader.getAccountInfo(client.addresses.view(client.owner));
+      if (!view) throw new Error("the seat's view is not readable");
+      return { exits: listed.exits.map(listedExitOf), position: positionOf(view.data, marketId) };
+    });
+  }
+
+  replaceExit(marketId: number, handle: bigint, exit: ExitOrder): Promise<ExitReplaced> {
+    return this.run(async (client) => {
+      const result = await this.exitResultOf(
+        client.replaceExit(marketId, handle, exitSpecOf(exit)),
+        `the replace of exit ${handle}`,
+      );
+      return result.status === RESULT_STATUS.refused
+        ? { refused: exitRefusalLabel(result.code) }
+        : { handle: result.orderSeq };
+    });
+  }
+
+  /**
+   * Whether exit `handle` on `marketId` was cancelled: false when the program refused, as it does
+   * for a handle that names no exit. Only a trader that signs with `ExitTraderCalls` sends the
+   * handle; the client's call carries it where the current layout's cancel carries a kind.
+   */
+  cancelExit(marketId: number, handle: bigint): Promise<boolean> {
+    if (handle > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return Promise.reject(new Error(`exit handle ${handle} is too large to send`));
+    }
+    return this.run(async (client) => {
+      const result = await this.exitResultOf(
+        client.cancelTrigger(marketId, Number(handle)),
+        `the cancel of exit ${handle}`,
+      );
+      return result.status !== RESULT_STATUS.refused && result.cancelled > 0n;
+    });
+  }
+
+  /** Takes back every exit of the seat's position on `marketId`: how many went. */
+  cancelExits(marketId: number): Promise<number> {
+    return this.run(async (client) => {
+      const result = await this.exitResultOf(client.cancelExits(marketId), "taking back the exits");
+      return Number(result.cancelled);
+    });
   }
 
   /**

@@ -199,6 +199,15 @@ const envSchema = z.object({
   LIQUIDATOR_INTERVAL_MS: positiveInt(60_000),
   LIQUIDATOR_STARTING_NUSD: decimalAmount("1000000"),
 
+  /**
+   * How many exit traders run: each opens positions with take profits and stop losses sent with
+   * the order, moves and cancels them, and checks every listing of them. None at 0. They run only
+   * beside the house maker on the program layout.
+   */
+  EXIT_TRADERS: z.coerce.number().int().min(0).default(0),
+  /** How often each exit trader takes its next action. */
+  EXIT_TRADER_INTERVAL_MS: positiveInt(5_000),
+
   /** MagicBlock quest points run only when this key and the three quest ids are all set. */
   MAGICBLOCK_QUESTS_API_KEY: z.string().optional(),
   MAGICBLOCK_QUESTS_URL: keyBearingUrl("https://quests.magicblock.app/api/validators/push"),

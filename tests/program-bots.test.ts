@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { houseSeatTraderKey } from "../src/bots/bot-traders.js";
+import { exitTraderKey, houseSeatTraderKey } from "../src/bots/bot-traders.js";
+import type { ListedExit } from "../src/bots/exit-book.js";
+import type { ExitChain, ExitCounter } from "../src/bots/exit-trader.js";
 import { loadConfig } from "../src/config/config.js";
 import { MARKETS } from "../src/engine/markets.js";
 import type {
@@ -141,6 +143,97 @@ describe("the house maker on the program layout", () => {
       () => {},
     );
     expect(venue.deposit).not.toHaveBeenCalledWith(houseSeatTraderKey, "nUSD", expect.anything());
+  });
+});
+
+describe("the exit traders beside the house maker", () => {
+  /** A seat holding no position whose listings show `listed` once it has started. */
+  const seatListing = (listed: ListedExit[]) => {
+    let listings = 0;
+    const chain = {
+      market: vi.fn(async () => ({ mark: 150n, tick: 10n, minSize: 1n, minNotional: 1n })),
+      place: vi.fn(async () => ({ filled: 0n, cut: false, exits: [] })),
+      list: vi.fn(async () => ({ exits: (listings += 1) > 2 ? listed : [], position: 0n })),
+      replace: vi.fn(),
+      cancel: vi.fn(),
+      cancelAll: vi.fn(async () => 0),
+    } satisfies ExitChain;
+    return chain;
+  };
+
+  it("start one loop each beside the house maker's, and count what they do", async () => {
+    vi.useFakeTimers();
+    try {
+      const chain = seatListing([]);
+      const counted: [ExitCounter, number][] = [];
+      const { wiring } = wiringWith(new StubChain());
+      wiring.exitTraders = async () => [
+        { key: exitTraderKey(0), chain, count: (counter, by) => counted.push([counter, by]) },
+      ];
+      const bots = await openBots(
+        loadConfig({ ...env, EXIT_TRADERS: "1", EXIT_TRADER_INTERVAL_MS: "1000" }),
+        wiring,
+        quiet,
+      );
+
+      const loops = bots.start();
+      await vi.advanceTimersByTimeAsync(1_100);
+
+      expect(loops).toHaveLength(2);
+      expect(chain.cancelAll).toHaveBeenCalledTimes(1);
+      expect(counted).toContainEqual(["listed", 1]);
+      for (const loop of loops) loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("name an invariant failure loudly on the bots' error line", async () => {
+    vi.useFakeTimers();
+    try {
+      const stranger: ListedExit = {
+        handle: 9n,
+        kind: "stopLoss",
+        trigger: 100n,
+        shareBps: 0,
+        whole: true,
+        parentDone: true,
+        lots: 0,
+        executed: 0,
+        cum: 0,
+      };
+      const { wiring } = wiringWith(new StubChain());
+      wiring.exitTraders = async () => [
+        { key: exitTraderKey(0), chain: seatListing([stranger]), count: () => {} },
+      ];
+      const lines: string[] = [];
+      const bots = await openBots(
+        loadConfig({ ...env, EXIT_TRADERS: "1", EXIT_TRADER_INTERVAL_MS: "1000" }),
+        wiring,
+        { onError: (line) => lines.push(line), onRecovered: () => {} },
+      );
+
+      const loops = bots.start();
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(lines).toContain(
+        "INVARIANT FAILED bot:exits:0: exit 9 is extra: listed though the trader never set it",
+      );
+      for (const loop of loops) loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuse to start without the house maker on the program layout", async () => {
+    const { wiring } = wiringWith(new StubChain());
+    await expect(
+      openBots(
+        loadConfig({ ...env, HOUSE_MAKER_PROGRAM_LAYOUT: "0", EXIT_TRADERS: "2" }),
+        wiring,
+        quiet,
+      ),
+    ).rejects.toThrow("EXIT_TRADERS");
   });
 });
 

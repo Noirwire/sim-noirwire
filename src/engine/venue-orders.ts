@@ -47,6 +47,41 @@ export const unknownOrder = (
   reason: string,
 ): PlaceResult => ({ ...rejectedOrder(orderId, tag, order, reason), outcomeUnknown: true });
 
+/**
+ * How many more orders follow one the program cut at a limit. The program fills at most eight
+ * resting orders in one order, so a sweep of a deep book takes a few.
+ */
+export const ORDER_FOLLOW_UPS = 4;
+
+/** What one try of an order did: how much it filled, and whether the program cut it at a limit. */
+interface OrderTry {
+  filled: bigint;
+  cut: boolean;
+}
+
+/**
+ * Places `size` through `place`, then the rest again, up to `ORDER_FOLLOW_UPS` more times, for as
+ * long as each try was cut at a limit with something filled so far and something still left. The
+ * last try, how much all of them filled together, and whether any followed the first.
+ */
+export const placeWithFollowUps = async <T>(
+  size: bigint,
+  place: (size: bigint) => Promise<T>,
+  tryOf: (placed: T) => OrderTry,
+): Promise<{ last: T; filled: bigint; followedUp: boolean }> => {
+  let last = await place(size);
+  let { filled, cut } = tryOf(last);
+  let followUps = 0;
+  while (followUps < ORDER_FOLLOW_UPS && cut && filled > 0n && filled < size) {
+    last = await place(size - filled);
+    const next = tryOf(last);
+    filled += next.filled;
+    cut = next.cut;
+    followUps += 1;
+  }
+  return { last, filled, followedUp: followUps > 0 };
+};
+
 /** `venue` with its orders placed through `placeOrder`, and everything else untouched. */
 export const placingOrdersThrough = (venue: Venue, placeOrder: Venue["placeOrder"]): Venue => ({
   markets: () => venue.markets(),

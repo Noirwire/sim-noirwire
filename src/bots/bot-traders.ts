@@ -11,4 +11,6 @@ export const takerTraderKey = (index: number): TraderKey => `${BOT_PREFIX}taker:
 
 export const liquidatorTraderKey: TraderKey = `${BOT_PREFIX}liquidator`;
 
+export const exitTraderKey = (index: number): TraderKey => `${BOT_PREFIX}exits:${index}`;
+
 export const isBotTrader = (trader: TraderKey): boolean => trader.startsWith(BOT_PREFIX);

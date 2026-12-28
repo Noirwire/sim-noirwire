@@ -1,3 +1,4 @@
+import type { ExitChain, ExitCounter } from "../bots/exit-trader.js";
 import type { CandleAggregator } from "../data/candles.js";
 import type { SnapshotData } from "../data/snapshot.js";
 import type { StatsTracker } from "../data/stats.js";
@@ -30,6 +31,14 @@ export interface HouseProgram {
   problems(): Promise<string[]>;
 }
 
+/** One exit trader's seat, opened and funded, on the market it trades. */
+export interface ExitTraderSeat {
+  key: TraderKey;
+  chain: ExitChain;
+  /** Adds to the public counters. */
+  count(counter: ExitCounter, by: number): void;
+}
+
 /** What differs between the two venues when the service is put together. */
 export interface VenueWiring {
   venue: Venue;
@@ -53,6 +62,8 @@ export interface VenueWiring {
   afterMakersOpen(): Promise<void>;
   /** Opens the house seat for the shared-budget layout. Absent where the venue has no such layout. */
   houseProgram?(): Promise<HouseProgram>;
+  /** The exit traders' seats, beside the house seat. Absent where none runs. */
+  exitTraders?(): Promise<ExitTraderSeat[]>;
   /**
    * Takes a price from the price source. Absent when the venue's marks are
    * not this service's to set: no price source runs then.

@@ -20,6 +20,9 @@ export const minBigInt = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 
 export const maxBigInt = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 
+/** Integer division of `a` by a positive `b`, rounded toward plus infinity. */
+export const ceilDiv = (a: bigint, b: bigint): bigint => a / b + (a % b > 0n ? 1n : 0n);
+
 /** Rounds a price to its tick, or a size to its lot. */
 export const roundUpToStep = (value: bigint, step: bigint): bigint => {
   const remainder = value % step;
