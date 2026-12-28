@@ -19,6 +19,9 @@ const chain = vi.hoisted(() => ({
   pooled: new Map<number, Held>(),
   synced: -1,
   syncs: [] as number[],
+  rowStatus: "active" as "active" | "paused",
+  /** The settlement price in the extension of every market; 0 while none is wound down. */
+  windPrice: 0n,
   /** What changes on the chain between one sync and the next. */
   afterSync: (_marketId: number) => {},
 }));
@@ -36,12 +39,14 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
       mark: chain.marks.get(marketId) ?? 0n,
       publishTime: BigInt(NOW - 3),
       oracleHealth: actual.ORACLE_HEALTH.healthy,
-      status: actual.MARKET_STATUS.active,
+      status:
+        chain.rowStatus === "paused" ? actual.MARKET_STATUS.paused : actual.MARKET_STATUS.active,
       session: actual.SESSION.open,
       sessionChangedAt: 0n,
       fundingIndex: 0n,
     }),
     marketsWithExt: () => [],
+    decodeMarketExt: () => ({ windDown: { price: chain.windPrice, shortLots: 0n } }),
     decodeExchange: () => ({
       paused: false,
       quote: { account: PublicKey.default, okUntil: 0n },
@@ -121,6 +126,8 @@ beforeEach(() => {
   chain.pooled = new Map();
   chain.synced = -1;
   chain.syncs = [];
+  chain.rowStatus = "active";
+  chain.windPrice = 0n;
   chain.afterSync = () => {};
 });
 
@@ -177,5 +184,31 @@ describe("the house seat's equity on the next layout", () => {
 
     expect(account.positions).toEqual([]);
     expect(account.equity).toBe(600_000_000n);
+  });
+});
+
+describe("a market the exchange is winding down, on the next layout", () => {
+  const statusOf = async (): Promise<string> => {
+    const markets = await seatOf([CONFIGURED]).readMarkets();
+    return markets[0]!.refusedBecause ?? "takes orders";
+  };
+
+  it("is read as winding down once its extension holds a settlement price", async () => {
+    chain.rowStatus = "paused";
+    chain.windPrice = 150n;
+
+    expect(await statusOf()).toContain("winding down");
+  });
+
+  it("is only paused while its extension holds no settlement price", async () => {
+    chain.rowStatus = "paused";
+
+    expect(await statusOf()).toContain("paused");
+  });
+
+  it("reads no extension for a market that is not paused", async () => {
+    chain.windPrice = 150n;
+
+    expect(await statusOf()).toBe("takes orders");
   });
 });

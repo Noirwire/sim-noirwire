@@ -30,6 +30,7 @@ import {
   type ChainPrice,
   type ChainStats,
   type KeyCheckpoint,
+  type PlaceCut,
   type PlaceOutcome,
   type RangeLiquidation,
   type SeatRange,
@@ -76,8 +77,23 @@ export const SETTLEMENT_DEADLINE_MS = 30_000;
  * answer after that is dropped: the order is never reported as placed by it.
  */
 export const PLACE_DEADLINE_MS = 20_000;
+/**
+ * How many more orders follow one the program cut at a limit. The program fills at most eight
+ * resting orders in one order, so a sweep of a deep book takes a few.
+ */
+export const ORDER_FOLLOW_UPS = 4;
 /** The program gives a bot's order no tag: its fills are recognised by receipt instead. */
 const NO_TAG = 0n;
+
+/** One order as the program took it, and the limit it was cut at, if any. */
+type PlacedOnce = PlaceResult & { cutAt?: PlaceCut };
+
+/** The result of `order` once `next` was sent for the rest of it, after `filled` of it had been filled. */
+const withFollowUp = (order: NewOrder, filled: bigint, next: PlacedOnce): PlacedOnce => {
+  const total = filled + next.filledSize;
+  const status = total >= order.size ? "filled" : total > 0n ? "partiallyFilled" : next.status;
+  return { ...next, status, filledSize: total, remainingSize: order.size - total };
+};
 
 export interface RollupFill {
   fill: Fill;
@@ -434,7 +450,19 @@ export class RollupVenue implements Venue {
     return this.placesInFlight.get(trader) ?? 0;
   }
 
+  /** The order, and the rest of it as follow-up orders for as long as the program cuts it at a limit with something filled. */
   async placeOrder(trader: TraderKey, order: NewOrder): Promise<PlaceResult> {
+    let placed = await this.placeOnce(trader, order);
+    for (let followUp = 0; followUp < ORDER_FOLLOW_UPS; followUp += 1) {
+      if (!placed.cutAt || placed.filledSize === 0n || placed.remainingSize <= 0n) break;
+      const next = await this.placeOnce(trader, { ...order, size: placed.remainingSize });
+      placed = withFollowUp(order, placed.filledSize, next);
+    }
+    const { cutAt: _cutAt, ...result } = placed;
+    return result;
+  }
+
+  private async placeOnce(trader: TraderKey, order: NewOrder): Promise<PlacedOnce> {
     this.ordersPlaced += 1;
     const orderId = `${trader}#${this.ordersPlaced}`;
     const market = this.market(order.market);
@@ -523,7 +551,10 @@ export class RollupVenue implements Venue {
       noteMakerQuote(this.options.handlers, trader, order.market, owner, outcome);
     }
     this.options.handlers.onBotOrder(trader, outcome);
-    return placeResultOf(orderId, order, market, sendable.size, outcome);
+    return {
+      ...placeResultOf(orderId, order, market, sendable.size, outcome),
+      ...(outcome.cutAt ? { cutAt: outcome.cutAt } : {}),
+    };
   }
 
   /**

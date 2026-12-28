@@ -6,6 +6,7 @@ import type { ChainMarket, PlaceOutcome } from "../src/rollup/chain-types.js";
 import { RollupMarket } from "../src/rollup/rollup-market.js";
 import {
   RollupVenue,
+  ORDER_FOLLOW_UPS,
   PLACE_DEADLINE_MS,
   type RollupVenueOptions,
   SETTLEMENT_DEADLINE_MS,
@@ -24,6 +25,7 @@ const fakeTrader = vi.hoisted(() => ({
   opening: undefined as undefined | Promise<void>,
   placed: 0,
   expiries: [] as (number | undefined)[],
+  sizes: [] as bigint[],
 }));
 
 vi.mock("../src/rollup/bot-accounts.js", () => ({
@@ -37,9 +39,10 @@ vi.mock("../src/rollup/bot-accounts.js", () => ({
         liquidateRange: () => fakeTrader.sweep?.(),
         cancelAll: () => fakeTrader.cancel?.(),
         cancelOrder: (_market: number, orderSeq: bigint) => fakeTrader.cancelOne?.(orderSeq),
-        place: (_market: number, params: { restingExpirySeconds?: number }) => {
+        place: (_market: number, params: { restingExpirySeconds?: number; size: bigint }) => {
           fakeTrader.placed += 1;
           fakeTrader.expiries.push(params.restingExpirySeconds);
+          fakeTrader.sizes.push(params.size);
           return fakeTrader.place?.();
         },
       };
@@ -129,6 +132,7 @@ beforeEach(() => {
   fakeTrader.cancel = undefined;
   fakeTrader.placed = 0;
   fakeTrader.expiries = [];
+  fakeTrader.sizes = [];
 });
 
 describe("the expiry of a resting order", () => {
@@ -544,5 +548,91 @@ describe("the liquidator's sweep of a range of seats", () => {
     await tick();
 
     expect(onRecovered).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("an order the program cut at its fill limit", () => {
+  /** What one lot of the test market is, in this service's size units. */
+  const ONE_LOT = 1_000n;
+
+  const taker = (over: Partial<NewOrder> = {}): NewOrder =>
+    order({ type: "ioc", expiresInSeconds: undefined, ...over });
+
+  const cutAfter = (filled: bigint, cutAt: "fillLimit" | "walkLimit"): PlaceOutcome => ({
+    status: "cancelled",
+    cutAt,
+    filled,
+    rested: 0n,
+    sendToResultMs: 1,
+  });
+
+  const filledWith = (filled: bigint): PlaceOutcome => ({
+    status: "filled",
+    filled,
+    rested: 0n,
+    sendToResultMs: 1,
+  });
+
+  it.each(["fillLimit", "walkLimit"] as const)(
+    "sends the rest as a follow-up order when it was cut at the %s",
+    async (cutAt) => {
+      const { venue } = venueWith();
+      const answers: ((size: bigint) => PlaceOutcome)[] = [
+        (size) => cutAfter(size / 4n, cutAt),
+        (size) => filledWith(size),
+      ];
+      fakeTrader.place = () =>
+        Promise.resolve(answers[fakeTrader.placed - 1]!(fakeTrader.sizes.at(-1)!));
+
+      const result = await venue.placeOrder(TRADER, taker());
+
+      const [whole, rest] = fakeTrader.sizes;
+      expect(fakeTrader.placed).toBe(2);
+      expect(rest).toBe(whole! - whole! / 4n);
+      expect(result.status).toBe("filled");
+      expect(result.filledSize).toBe(dollars(2));
+      expect(result.remainingSize).toBe(0n);
+    },
+  );
+
+  it("counts every cut as an ordinary outcome of the bot's order, not an error", async () => {
+    const seen: PlaceOutcome[] = [];
+    const errors: unknown[] = [];
+    const { venue } = venueWith({
+      onBotOrder: (_trader: string, outcome: PlaceOutcome) => seen.push(outcome),
+      onError: (...error: unknown[]) => errors.push(error),
+    });
+    const answers: ((size: bigint) => PlaceOutcome)[] = [
+      (size) => cutAfter(size / 2n, "fillLimit"),
+      (size) => filledWith(size),
+    ];
+    fakeTrader.place = () =>
+      Promise.resolve(answers[fakeTrader.placed - 1]!(fakeTrader.sizes.at(-1)!));
+
+    await venue.placeOrder("bot:taker:NSOL-PERP", taker());
+
+    expect(seen.map((outcome) => outcome.cutAt)).toEqual(["fillLimit", undefined]);
+    expect(errors).toEqual([]);
+  });
+
+  it("gives up after a few follow-ups and reports what was filled as partly filled", async () => {
+    const { venue } = venueWith();
+    fakeTrader.place = () => Promise.resolve(cutAfter(1n, "fillLimit"));
+
+    const result = await venue.placeOrder(TRADER, taker());
+
+    expect(fakeTrader.placed).toBe(1 + ORDER_FOLLOW_UPS);
+    expect(result.status).toBe("partiallyFilled");
+    expect(result.filledSize).toBe(BigInt(1 + ORDER_FOLLOW_UPS) * ONE_LOT);
+  });
+
+  it("sends no follow-up when the cut order filled nothing", async () => {
+    const { venue } = venueWith();
+    fakeTrader.place = () => Promise.resolve(cutAfter(0n, "walkLimit"));
+
+    const result = await venue.placeOrder(TRADER, taker());
+
+    expect(fakeTrader.placed).toBe(1);
+    expect(result.status).toBe("cancelled");
   });
 });

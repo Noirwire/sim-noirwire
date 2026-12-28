@@ -9,6 +9,7 @@ import { TapeStore } from "../src/data/tape-store.js";
 import { ManualClock } from "../src/engine/clock.js";
 import { MemoryVenue } from "../src/engine/memory-venue.js";
 import { MARKETS } from "../src/engine/markets.js";
+import type { MarketInfo } from "../src/engine/types.js";
 import type { AppContext } from "../src/http/context.js";
 import { Hub } from "../src/http/hub.js";
 import { buildServer } from "../src/http/server.js";
@@ -39,15 +40,21 @@ afterEach(async () => {
 const listMarkets = async (
   nowMs: number,
   symbols?: string,
+  decorate?: (market: MarketInfo) => MarketInfo,
 ): Promise<Record<string, ListedMarket>> => {
   const config = loadConfig({
     ALLOWED_ORIGINS: "http://localhost:9999",
     ...(symbols ? { ENABLED_MARKETS: symbols } : {}),
   } as NodeJS.ProcessEnv);
   const clock = new ManualClock(nowMs);
+  const memory = new MemoryVenue({ clock, markets: symbols ? enabledMarkets(config) : MARKETS });
   const ctx: AppContext = {
     config,
-    venue: new MemoryVenue({ clock, markets: symbols ? enabledMarkets(config) : MARKETS }),
+    venue: decorate
+      ? Object.assign(Object.create(memory) as MemoryVenue, {
+          markets: async () => (await memory.markets()).map(decorate),
+        })
+      : memory,
     clock,
     tape: new TapeStore(),
     candles: new CandleAggregator(),
@@ -156,6 +163,15 @@ describe("GET /v1/markets listing fields", () => {
 
     expect(markets["NSOL-PERP"]?.group).toBe("crypto");
     expect(markets["NNVDA-PERP"]).toMatchObject({ group: "stock", session: { open: false } });
+  });
+
+  it("lists a market that is winding down as such, and no other", async () => {
+    const markets = await listMarkets(WEDNESDAY_NOON_NEW_YORK, "SOL,BTC", (market) =>
+      market.id === "NSOL-PERP" ? { ...market, windingDown: true } : market,
+    );
+
+    expect(markets["NSOL-PERP"]?.windingDown).toBe(true);
+    expect(markets["NBTC-PERP"]).not.toHaveProperty("windingDown");
   });
 
   it("keeps every field it had before, with the same values", async () => {

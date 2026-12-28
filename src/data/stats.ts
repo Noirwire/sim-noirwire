@@ -25,6 +25,13 @@ export interface PublicStats {
   latency: LatencyStats;
   updatedAtMs: number;
   botOrdersOutcomeUnknown: UnknownOutcomes;
+  botOrdersCutAtLimit: CutOrders;
+}
+
+/** Bot orders whose remainder the program cancelled at the most fills one order makes, or the most resting orders it walks past. Not persisted. */
+interface CutOrders {
+  fillLimit: number;
+  walkLimit: number;
 }
 
 /**
@@ -89,6 +96,7 @@ export class StatsTracker {
   private readonly userCounters = emptyCounters();
   private readonly botCounters = emptyCounters();
   private readonly latencyMs: number[] = [];
+  private readonly cut: CutOrders = { fillLimit: 0, walkLimit: 0 };
   private readonly unknown: UnknownOutcomes = {
     total: 0,
     settledExecutedLate: 0,
@@ -121,6 +129,11 @@ export class StatsTracker {
   recordBotOrderUnknown(): void {
     this.unknown.total += 1;
     this.unknown.stillUnknown += 1;
+  }
+
+  /** A bot's order the program cut at a limit: an ordinary outcome, counted apart from the unknown ones. */
+  recordBotOrderCut(limit: keyof CutOrders): void {
+    this.cut[limit] += 1;
   }
 
   recordBotOrderSettled(executedLate: boolean): void {
@@ -169,6 +182,7 @@ export class StatsTracker {
       user: { ...this.userCounters },
       bot: { ...this.botCounters },
       botOrdersOutcomeUnknown: { ...this.unknown },
+      botOrdersCutAtLimit: { ...this.cut },
       tradersTotal: this.userTraders.size + this.botTraders.size,
       latency: {
         medianMs: percentile(sorted, 0.5),

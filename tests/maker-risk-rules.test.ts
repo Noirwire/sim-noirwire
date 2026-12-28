@@ -448,6 +448,7 @@ class Book {
   /** Why the market would refuse a resting order, and whether it still takes reduce-only ones. */
   refusedBecause: string | null = null;
   takesReduceOnly = false;
+  windingDown = false;
   /** Like the venue: a reduce-only order is refused while the position is flat. */
   refusesReduceOnlyWhenFlat = false;
   markMissing = false;
@@ -578,6 +579,7 @@ class Book {
       openInterest: null,
       ...(this.refusedBecause === null ? {} : { quotesRefusedBecause: this.refusedBecause }),
       ...(this.takesReduceOnly ? { takesReduceOnlyOrders: true } : {}),
+      ...(this.windingDown ? { windingDown: true as const } : {}),
     };
   }
 
@@ -2564,6 +2566,26 @@ describe("a control file that cannot be read", () => {
     await flattening.tick(11);
     expect(flattening.ledger.state.mode).toBe("flatten");
     expect(flattening.said.alerts).toHaveLength(1);
+  });
+});
+
+describe("a maker whose market is winding down", () => {
+  const WINDING_DOWN = "the market is winding down (MarketPaused, 6031)";
+
+  it("cancels the standing ladder and places nothing while it holds, without stopping", async () => {
+    const { warmUp, book, tick, ledger } = await rig("venue-winding-down");
+    await warmUp();
+    expect(book.take().length).toBeGreaterThan(0);
+    const cancelsBefore = book.cancels;
+
+    book.refusedBecause = WINDING_DOWN;
+    book.windingDown = true;
+    await expect(tick()).rejects.toThrow(QuotesHeld);
+    await expect(tick(30)).rejects.toThrow(QuotesHeld);
+
+    expect(book.orders).toHaveLength(0);
+    expect(book.cancels).toBe(cancelsBefore + 1);
+    expect(ledger.state.mode).toBe("run");
   });
 });
 

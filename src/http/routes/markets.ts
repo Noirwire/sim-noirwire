@@ -37,6 +37,7 @@ export const registerMarketsRoute = (app: FastifyInstance, ctx: AppContext): voi
         change24hPercent: market.change24h,
         volume24h: money(market.volume24h),
         openInterest: moneyOrNull(market.openInterest),
+        ...(market.windingDown ? { windingDown: true } : {}),
         ...serializeMarketListing(market, nowMs),
       })),
     };

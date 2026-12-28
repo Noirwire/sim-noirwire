@@ -21,7 +21,7 @@ export interface ChainMarketReading {
   mark: bigint;
   publishTimeSeconds: number;
   oracleHealthy: boolean;
-  status: "active" | "paused" | "reduceOnly";
+  status: "active" | "paused" | "reduceOnly" | "windingDown";
   session: "open" | "closed";
   /** When the stored session last changed, in seconds, or 0 when it never did. */
   sessionChangedAtSeconds: number;

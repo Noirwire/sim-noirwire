@@ -25,6 +25,7 @@ import {
   decodeRoot4,
   decodeSharedBudget,
   decodeView,
+  marketExtAddress,
   marketsWithExt,
   riskRowOf,
   viewOverflow,
@@ -44,7 +45,12 @@ import {
   type ProgramChain,
 } from "../markets/program-chain.js";
 import { type LayoutFacts } from "../markets/program-layout-check.js";
-import { NO_ROOT_RECORD_ERROR, newOrderSecret, type ProgramTrader } from "./program.js";
+import {
+  NO_ROOT_RECORD_ERROR,
+  isWindingDown,
+  newOrderSecret,
+  type ProgramTrader,
+} from "./program.js";
 
 const MARKET_STATUS_OF: Record<number, ChainMarketReading["status"]> = {
   [MARKET_STATUS.active]: "active",
@@ -337,6 +343,12 @@ export class NextLayoutChain implements ProgramChain {
     decimalsOfToken: (index: number) => number,
   ): Promise<ChainMarketReading> {
     const params = await this.params(marketId);
+    const status = MARKET_STATUS_OF[row.status] ?? "paused";
+    const windingDown =
+      status === "paused" &&
+      isWindingDown(
+        await this.options.trader.account(marketExtAddress(this.options.programId, marketId)),
+      );
     return {
       marketId,
       baseLot: params.baseLot,
@@ -351,7 +363,7 @@ export class NextLayoutChain implements ProgramChain {
       mark: row.mark,
       publishTimeSeconds: Number(row.publishTime),
       oracleHealthy: row.oracleHealth === ORACLE_HEALTH.healthy,
-      status: MARKET_STATUS_OF[row.status] ?? "paused",
+      status: windingDown ? "windingDown" : status,
       session: row.session === SESSION.closed ? "closed" : "open",
       sessionChangedAtSeconds: Number(row.sessionChangedAt),
       fundingIndex: row.fundingIndex,

@@ -6,7 +6,6 @@
  */
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import {
-  ComputeBudgetProgram,
   type Connection,
   Keypair,
   PublicKey,
@@ -15,6 +14,7 @@ import {
 } from "@solana/web3.js";
 import {
   EXCHANGE_LAYOUT_NEXT,
+  HOME_PAGES_ON,
   INSURANCE_SEAT,
   Instructions,
   InstructionsV4,
@@ -29,10 +29,8 @@ import {
   OrderKeyManager,
   OrderKeysRecovering,
   OutcomeUnknown,
-  PROFIT_WAIT,
   REUSE_COOLDOWN_MS,
   parseOrderKeyCheckpoint,
-  RESULT_KIND,
   RESULT_STATUS,
   SIDE,
   TraderClient,
@@ -41,9 +39,11 @@ import {
   clockOf,
   decodeExchange,
   decodeMarket,
+  decodeMarketExt,
   decodeRoot4,
   decodeView,
   globalSocket,
+  marketExtAddress,
   openSignedTransaction,
   ownFills,
   ownerActionMessage,
@@ -79,6 +79,7 @@ import type {
   ChainTape,
   DepositTarget,
   KeyCheckpoint,
+  PlaceCut,
   PlaceOutcome,
   PlaceStatus,
   PublicAddresses,
@@ -103,7 +104,7 @@ import { fetchWithin } from "./timeouts.js";
 import { sendDepositAndConfirm } from "./transactions.js";
 
 export type { OwnerMessageForm };
-export const CLIENT_RELEASE = "@noirwire/orderbook 0.11.0";
+export const CLIENT_RELEASE = "@noirwire/orderbook 0.13.0";
 /** How long an owner's signed action stays valid, on the rollup's clock. The program allows 120 seconds. */
 const OWNER_ACTION_LIFETIME_SECONDS = 100;
 /** The program's error number for "the exchange has opened its daily limit of new seats". */
@@ -151,13 +152,24 @@ const sweepStopOf = (status: number): SweepStop | null => {
 const NOTHING_PLACED = { filled: 0n, rested: 0n, sendToResultMs: 0 };
 const EXPIRED: PlaceOutcome = { status: "expired", ...NOTHING_PLACED };
 
-const placedAs = (result: OrderResult, timing: Timing): PlaceOutcome => ({
-  status: placeStatusOf(result.status, result.rested),
-  filled: result.filled,
-  rested: result.rested,
-  ...(result.rested > 0n ? { orderSeq: result.orderSeq } : {}),
-  sendToResultMs: timing.resultAt - timing.sentAt,
-});
+const cutOf = (status: number): PlaceCut | undefined => {
+  if (status === RESULT_STATUS.remainderCancelledStepLimit) return "fillLimit";
+  if (status === RESULT_STATUS.remainderCancelledWalkLimit) return "walkLimit";
+  return undefined;
+};
+
+export const placedAs = (result: OrderResult, timing: Timing): PlaceOutcome => {
+  const status = placeStatusOf(result.status, result.rested);
+  const cutAt = status === "cancelled" ? cutOf(result.status) : undefined;
+  return {
+    status,
+    ...(cutAt ? { cutAt } : {}),
+    filled: result.filled,
+    rested: result.rested,
+    ...(result.rested > 0n ? { orderSeq: result.orderSeq } : {}),
+    sendToResultMs: timing.resultAt - timing.sentAt,
+  };
+};
 
 const chainFillOf = (fill: TapeFill): ChainFill => ({
   sequence: fill.fillSeq,
@@ -219,6 +231,12 @@ const chainMarketOf = (params: MarketParams): ChainMarket => ({
   status: MARKET_STATUS_OF[params.status] ?? "paused",
   oracleHealth: ORACLE_HEALTH_OF[params.oracleHealth] ?? "dislocated",
 });
+
+/** Whether a paused market's extension holds the settlement price the exchange is closing it at. */
+export const isWindingDown = (extensionData: Uint8Array | null | undefined): boolean =>
+  extensionData !== null &&
+  extensionData !== undefined &&
+  decodeMarketExt(extensionData).windDown.price > 0n;
 
 const chainExchangeOf = (exchange: Exchange): ChainExchange => ({
   paused: exchange.paused,
@@ -404,11 +422,11 @@ export class Program {
     }
   }
 
-  /** Whether the root record makes profit wait, so that a collateral deposit names the seat's principal. */
-  private async profitWaits(connection: Connection): Promise<boolean> {
+  /** Whether the root record has the shared pool on, so that a call moving collateral names the seat's principal. */
+  private async poolIsOn(connection: Connection): Promise<boolean> {
     const root = await connection.getAccountInfo(this.nextCalls.next.root4);
     if (!root) throw new Error(NO_ROOT_RECORD_ERROR);
-    return (decodeRoot4(root.data).gates & PROFIT_WAIT) !== 0;
+    return decodeRoot4(root.data).homePages === HOME_PAGES_ON;
   }
 
   /**
@@ -448,7 +466,10 @@ export class Program {
   async market(connection: Connection, marketId: number): Promise<ChainMarket> {
     const account = await connection.getAccountInfo(this.instructions.addresses.market(marketId));
     if (!account) throw new Error(`market ${marketId} is not on this network`);
-    return chainMarketOf(decodeMarket(account.data).params);
+    const market = chainMarketOf(decodeMarket(account.data).params);
+    if (market.status !== "paused") return market;
+    const extension = await connection.getAccountInfo(marketExtAddress(this.programId, marketId));
+    return isWindingDown(extension?.data) ? { ...market, status: "windingDown" } : market;
   }
 
   async exchange(connection: Connection): Promise<ChainExchange> {
@@ -549,7 +570,7 @@ export class Program {
     return sendDepositAndConfirm(connection, transaction);
   }
 
-  /** On the next layout a collateral deposit names the seat's principal while profit waits, which `connection` reads. */
+  /** On the next layout a collateral deposit names the seat's principal while the pool is on, which `connection` reads. */
   private async depositInstruction(
     connection: Connection,
     layout: ChainLayout,
@@ -569,7 +590,7 @@ export class Program {
     if (layout === "current") {
       return this.instructions.deposit(faucet, from, custodyToken, owner, asset, amount);
     }
-    const principal = target === "collateral" && (await this.profitWaits(connection));
+    const principal = target === "collateral" && (await this.poolIsOn(connection));
     return this.nextCalls.deposit(faucet, from, custodyToken, owner, asset, amount, principal);
   }
 
@@ -902,43 +923,6 @@ const nativeSocket = globalSocket();
  */
 const BOT_VIEW_SOCKETS = nativeSocket && backedOffSockets(nativeSocket);
 
-/** The one step of the client every order is built through, which this release keeps private. */
-type KeyedCall = (
-  kind: number,
-  expirySeconds: number,
-  waits: unknown,
-  build: (...call: never[]) => TransactionInstruction[],
-  now: unknown,
-) => Promise<unknown>;
-
-/**
- * The house seat's shared order values the seat across every market it holds, which on a busy
- * seat costs more than the 200,000 units an instruction is given unasked; the program meters
- * every order under 1,400,000. The client sends no compute request with an order and offers no
- * way to add one, so each of this client's orders is preceded by a request for the most a
- * transaction may have. A client release without that step fails here, at the start, rather
- * than sending orders that may run out of compute.
- */
-const withComputeForOrders = (client: TraderClient): TraderClient => {
-  const seam = client as unknown as { keyedCall?: KeyedCall };
-  const keyedCall = seam.keyedCall?.bind(client);
-  if (!keyedCall) {
-    throw new Error(
-      "this client release builds orders differently: the house seat cannot ask for compute",
-    );
-  }
-  const computeLimit = ComputeBudgetProgram.setComputeUnitLimit({ units: MAX_COMPUTE_UNITS });
-  seam.keyedCall = (kind, expirySeconds, waits, build, now) =>
-    keyedCall(
-      kind,
-      expirySeconds,
-      waits,
-      kind === RESULT_KIND.place ? (...call) => [computeLimit, ...build(...call)] : build,
-      now,
-    );
-  return client;
-};
-
 /** One trader: signs in as its owner, trades with order keys from a reused pool, reads its own view. */
 export class ProgramTrader {
   private client: TraderClient;
@@ -973,15 +957,18 @@ export class ProgramTrader {
   }
 
   private clientOn(connection: Connection): TraderClient {
-    const client = new TraderClient(
+    return new TraderClient(
       connection,
       connection,
       this.owner.publicKey,
       this.keys,
       this.programId,
-      { socket: BOT_VIEW_SOCKETS, instructions: this.calls },
+      {
+        socket: BOT_VIEW_SOCKETS,
+        instructions: this.calls,
+        ...(this.calls ? { computeUnits: MAX_COMPUTE_UNITS } : {}),
+      },
     );
-    return this.calls ? withComputeForOrders(client) : client;
   }
 
   /** The bytes of an account as the trader's own connection reads them, or null when there is none. */

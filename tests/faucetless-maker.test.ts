@@ -354,6 +354,16 @@ describe("whether the program would take a house maker's quote", () => {
     expect(marketWith().info(at(5), null, OPEN).quotesRefusedBecause).toBeUndefined();
   });
 
+  it("refuses a market that is winding down, says so in its info, and takes no reduce-only order there", () => {
+    const winding = marketWith({ status: "windingDown" });
+
+    expect(winding.quotesRefusedBecause(at(5), OPEN)).toContain("winding down");
+    const info = winding.info(at(5), null, OPEN);
+    expect(info.windingDown).toBe(true);
+    expect(info.takesReduceOnlyOrders).toBeUndefined();
+    expect(marketWith().info(at(5), null, OPEN).windingDown).toBeUndefined();
+  });
+
   it("says a reduce-only market still takes reduce-only orders, and nothing else that is wrong does", () => {
     const reduceOnly = (over: Partial<ChainMarket> = {}, exchange = OPEN, seconds = 5) =>
       marketWith({ status: "reduceOnly", ...over }).info(at(seconds), null, exchange);

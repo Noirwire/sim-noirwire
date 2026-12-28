@@ -112,6 +112,7 @@ export class RollupMarket {
   ): string | null {
     const { chain } = this;
     if (exchange?.paused) return "the exchange is paused (ExchangePaused, 6030)";
+    if (chain.status === "windingDown") return "the market is winding down (MarketPaused, 6031)";
     if (chain.status === "paused") return "the market is paused (MarketPaused, 6031)";
     if (chain.status === "reduceOnly" && !allowReduceOnly) {
       return "the market takes reduce-only orders alone (MarketReduceOnly, 6032)";
@@ -159,6 +160,7 @@ export class RollupMarket {
       openInterest: isPerp && openInterestLots !== null ? toSimSize(units, openInterestLots) : null,
       ...(refused === null ? {} : { quotesRefusedBecause: refused }),
       ...(this.takesReduceOnlyOrders(nowMs, exchange) ? { takesReduceOnlyOrders: true } : {}),
+      ...(chain.status === "windingDown" ? { windingDown: true } : {}),
       ...(isPerp ? { positionCap: toSimSize(units, chain.positionCap) } : {}),
     };
   }

@@ -27,6 +27,8 @@ export interface MarketInfo {
    * a maker can still flatten its position there.
    */
   takesReduceOnlyOrders?: boolean;
+  /** Set while the exchange is closing the market at one settlement price: no bot quotes or trades there, and nobody opens exposure. */
+  windingDown?: true;
   /**
    * In base units, where the venue has one: the most a trader may reach on
    * one side, its position on that side, its open orders there and a new

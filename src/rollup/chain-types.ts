@@ -6,7 +6,7 @@
 
 export type ChainSide = "buy" | "sell";
 export type ChainOrderType = "limit" | "postOnly" | "ioc" | "market";
-export type ChainMarketStatus = "active" | "paused" | "reduceOnly";
+export type ChainMarketStatus = "active" | "paused" | "reduceOnly" | "windingDown";
 /** Only `dislocated` stops orders; `settling` follows a dislocation and takes them again. */
 export type ChainOracleHealth = "healthy" | "dislocated" | "settling";
 
@@ -107,8 +107,13 @@ export interface ChainOrder {
 export type PlaceStatus =
   "filled" | "rested" | "cancelled" | "refused" | "expired" | "invalid" | "failed" | "unknown";
 
+/** The program cancels an order's remainder after it has filled the most resting orders one order may, or walked past the most it may skip. */
+export type PlaceCut = "fillLimit" | "walkLimit";
+
 export interface PlaceOutcome {
   status: PlaceStatus;
+  /** Only with `cancelled`: the limit the program cut the order at. The order ran as the program meant it to, and the rest may be sent again. */
+  cutAt?: PlaceCut;
   filled: bigint;
   rested: bigint;
   /** The sequence number the program gave the resting remainder, which a cancel names it by. Only when something rests. */

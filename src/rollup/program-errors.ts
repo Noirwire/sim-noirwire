@@ -1,4 +1,4 @@
-import { SEAT_ERROR } from "@noirwire/orderbook";
+import { SEAT_ERROR, TRIGGER_TRANSACTION_ERROR } from "@noirwire/orderbook";
 import type { SweepStop } from "./chain-types.js";
 
 /** `SlotsFull`: a seat holds positions or orders on four markets and an order needs a fifth. */
@@ -140,7 +140,17 @@ const PROGRAM_ERROR_NAMES: Record<number, string> = {
   [SEAT_DEPOSIT_TOO_SMALL_ERROR]: "SeatDepositTooSmall",
   [SEAT_ERROR.ledgerTooLarge]: "LedgerTooLarge",
   6094: "SeatEpochExhausted",
-  6174: "TriggerBookCorrupt",
+  [TRIGGER_TRANSACTION_ERROR.bookInvalid]: "TriggerBookInvalid",
+  [TRIGGER_TRANSACTION_ERROR.bookTooSmall]: "TriggerBookTooSmall",
+  [TRIGGER_TRANSACTION_ERROR.sizeBelowMinimum]: "TriggerSizeBelowMinimum",
+  [TRIGGER_TRANSACTION_ERROR.priceInvalid]: "TriggerPriceInvalid",
+  [TRIGGER_TRANSACTION_ERROR.wouldFireImmediately]: "TriggerWouldFireImmediately",
+  [TRIGGER_TRANSACTION_ERROR.worstPriceInvalid]: "TriggerWorstPriceInvalid",
+  [TRIGGER_TRANSACTION_ERROR.sizeInvalid]: "TriggerSizeInvalid",
+  [TRIGGER_TRANSACTION_ERROR.expiryInvalid]: "TriggerExpiryInvalid",
+  [TRIGGER_TRANSACTION_ERROR.pairCrossed]: "TriggerPairCrossed",
+  [TRIGGER_TRANSACTION_ERROR.kindInvalid]: "TriggerKindInvalid",
+  [TRIGGER_TRANSACTION_ERROR.bookCorrupt]: "TriggerBookCorrupt",
   [LAYOUT_NOT_ACTIVE_ERROR]: "LayoutNotActive",
   6176: "LayoutAlreadyActive",
   6177: "SeatLayoutUnexpected",

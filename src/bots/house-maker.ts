@@ -1044,7 +1044,10 @@ export class HouseMaker {
     if (refused !== undefined && !(venueReducesOnly && plan.flatten)) {
       this.lastQuoted = null;
       this.emptySince = null;
-      if (venueReducesOnly && this.standing) await this.cancelStanding(venue);
+      // A market being wound down settles at one price: nothing of the maker's may stand there.
+      if ((venueReducesOnly || market.windingDown === true) && this.standing) {
+        await this.cancelStanding(venue);
+      }
       throw new QuotesHeld(this.options.market, refused);
     }
     const next: Quoting = venueReducesOnly ? { ...plan, reduceOnly: true } : plan;

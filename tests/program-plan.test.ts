@@ -157,6 +157,14 @@ describe("a closed session", () => {
     expect(plan.orders.some((order) => order.marketId === 6)).toBe(true);
   });
 
+  it("shows nothing on a market that is winding down, and says so", async () => {
+    const program = freshProgram();
+    program.markets.get(7)!.refusedBecause = "the market is winding down";
+    const plan = await planOf(program);
+    expect(plan.orders.some((order) => order.marketId === 7)).toBe(false);
+    expect(plan.reasons.get(7)).toBe("the market is winding down");
+  });
+
   it("shows nothing while the market is reopening", async () => {
     const program = freshProgram();
     program.markets.get(5)!.session = "reopening";

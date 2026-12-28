@@ -124,6 +124,7 @@ describe("a market as the maker sees it", () => {
     expect((await viewOf({})).refusedBecause).toBeNull();
     expect((await viewOf({ status: "paused" })).refusedBecause).toContain("market is paused");
     expect((await viewOf({ status: "reduceOnly" })).refusedBecause).toContain("reduce-only");
+    expect((await viewOf({ status: "windingDown" })).refusedBecause).toContain("winding down");
     expect((await viewOf({}, { exchangePaused: true })).refusedBecause).toContain("exchange");
     expect((await viewOf({}, { quoteGuardOk: false })).refusedBecause).toContain("quote guard");
   });

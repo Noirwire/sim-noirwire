@@ -298,6 +298,7 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
           data.hub.broadcastPrice(market, price, publishedAtMs),
         onBotOrder: (trader, outcome) => {
           if (!executed(outcome)) return;
+          if (outcome.cutAt) data.stats.recordBotOrderCut(outcome.cutAt);
           userOrders.botOrderExecuted();
           data.stats.recordOrder(trader);
           data.stats.recordLatency(outcome.sendToResultMs);

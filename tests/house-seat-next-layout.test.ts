@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const chain = vi.hoisted(() => ({
   viewKeys: [] as unknown[],
   gates: 0,
+  homePages: 0,
   layoutWord: 0,
   sent: [] as TransactionInstruction[][],
   deposited: [] as TransactionInstruction[][],
@@ -15,7 +16,7 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
   return {
     ...actual,
     decodeView: () => ({ orderKeys: chain.viewKeys }),
-    decodeRoot4: () => ({ gates: chain.gates }),
+    decodeRoot4: () => ({ gates: chain.gates, homePages: chain.homePages }),
     decodeExchange: () => ({
       paused: false,
       quote: { account: PublicKey.default, okUntil: 0n },
@@ -43,7 +44,12 @@ vi.mock("../src/rollup/transactions.js", async (importOriginal) => {
   };
 });
 
-import { EXCHANGE_LAYOUT, EXCHANGE_LAYOUT_NEXT, PROFIT_WAIT } from "@noirwire/orderbook";
+import {
+  EXCHANGE_LAYOUT,
+  EXCHANGE_LAYOUT_NEXT,
+  HOME_PAGES_ON,
+  PROFIT_WAIT,
+} from "@noirwire/orderbook";
 import { houseSeatTraderKey, makerTraderKey } from "../src/bots/bot-traders.js";
 import { SCALE } from "../src/engine/money.js";
 import { BotAccounts } from "../src/rollup/bot-accounts.js";
@@ -143,6 +149,7 @@ const fundWith = (program: Program, calls?: SharedMakerCalls) =>
 beforeEach(() => {
   chain.viewKeys = strangerKeys();
   chain.gates = 0;
+  chain.homePages = 0;
   chain.layoutWord = EXCHANGE_LAYOUT_NEXT;
   chain.sent = [];
   chain.deposited = [];
@@ -187,8 +194,8 @@ describe("the house seat on the next layout is opened, re-keyed and funded with 
     expectSame(chain.sent[0]?.[0], next.setOrderKeys(owner.publicKey, firstOrderKeys(owner)));
   });
 
-  it("funds it with deposit_v4 naming the seat's principal while the root record makes profit wait", async () => {
-    chain.gates = PROFIT_WAIT;
+  it("funds it with deposit_v4 naming the seat's principal while the root record has the pool on", async () => {
+    chain.homePages = HOME_PAGES_ON;
 
     await fundWith(new StandInProgram(), calls());
 
@@ -198,7 +205,9 @@ describe("the house seat on the next layout is opened, re-keyed and funded with 
     );
   });
 
-  it("funds it with deposit_v4 and no principal while profit does not wait", async () => {
+  it("funds it with deposit_v4 and no principal while the pool is off, whatever profit does", async () => {
+    chain.gates = PROFIT_WAIT;
+
     await fundWith(new StandInProgram(), calls());
 
     expectSame(

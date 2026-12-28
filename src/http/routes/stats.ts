@@ -13,7 +13,10 @@ export const registerStatsRoute = (app: FastifyInstance, ctx: AppContext): void 
       tradersTotal: stats.tradersTotal,
       latency: stats.latency,
       ...(ctx.config.VENUE === "rollup"
-        ? { botOrdersOutcomeUnknown: stats.botOrdersOutcomeUnknown }
+        ? {
+            botOrdersOutcomeUnknown: stats.botOrdersOutcomeUnknown,
+            botOrdersCutAtLimit: stats.botOrdersCutAtLimit,
+          }
         : {}),
       ...(ctx.seatOccupancy ? { seats: ctx.seatOccupancy() } : {}),
       updatedAtMs: stats.updatedAtMs,

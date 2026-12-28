@@ -71,3 +71,17 @@ describe("bot vs. user fill classification", () => {
     expect(snapshot.bot.fills).toBe(0);
   });
 });
+
+describe("bot orders the program cut at a limit", () => {
+  it("are counted by limit, apart from the orders whose outcome was unknown", () => {
+    const stats = new StatsTracker();
+
+    stats.recordBotOrderCut("fillLimit");
+    stats.recordBotOrderCut("fillLimit");
+    stats.recordBotOrderCut("walkLimit");
+
+    const snapshot = stats.snapshot(0);
+    expect(snapshot.botOrdersCutAtLimit).toEqual({ fillLimit: 2, walkLimit: 1 });
+    expect(snapshot.botOrdersOutcomeUnknown.total).toBe(0);
+  });
+});

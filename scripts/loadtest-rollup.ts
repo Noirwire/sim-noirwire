@@ -213,6 +213,8 @@ const newCounters = () => ({
   expired: 0,
   invalid: 0,
   refusedByProgram: 0,
+  cutAtFillLimit: 0,
+  cutAtWalkLimit: 0,
   failed: 0,
   filled: 0,
   late: 0,
@@ -253,6 +255,8 @@ const countOutcome = (counters: Counters, outcome: PlaceOutcome, lateMs: number)
   else if (outcome.status === "failed") counters.refusedByProgram += 1;
   else {
     counters.confirmed += 1;
+    if (outcome.cutAt === "fillLimit") counters.cutAtFillLimit += 1;
+    if (outcome.cutAt === "walkLimit") counters.cutAtWalkLimit += 1;
     counters.latenciesMs.push(outcome.sendToResultMs);
     if (outcome.sendToResultMs > lateMs) counters.late += 1;
     if (outcome.filled > 0n) counters.filled += 1;
@@ -372,6 +376,8 @@ export async function main(): Promise<void> {
     ordersRefusedBeforeSigning: counters.invalid,
     ordersRefusedByTheProgram: counters.refusedByProgram,
     resultsConfirmed: counters.confirmed,
+    ordersCutAtTheFillLimit: counters.cutAtFillLimit,
+    ordersCutAtTheWalkLimit: counters.cutAtWalkLimit,
     ordersExpired: counters.expired,
     sendsFailed: counters.failed,
     ordersWithAFill: counters.filled,

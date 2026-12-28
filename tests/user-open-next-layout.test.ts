@@ -8,13 +8,13 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The root record's gates and the exchange's layout word, as the stand-in chain holds them. */
-const chain = vi.hoisted(() => ({ gates: 0, layoutWord: 0 }));
+const chain = vi.hoisted(() => ({ gates: 0, homePages: 0, layoutWord: 0 }));
 
 vi.mock("@noirwire/orderbook", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@noirwire/orderbook")>();
   return {
     ...actual,
-    decodeRoot4: () => ({ gates: chain.gates }),
+    decodeRoot4: () => ({ gates: chain.gates, homePages: chain.homePages }),
     decodeExchange: () => ({
       paused: false,
       quote: { account: PublicKey.default, okUntil: 0n },
@@ -25,7 +25,12 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
   };
 });
 
-import { EXCHANGE_LAYOUT, EXCHANGE_LAYOUT_NEXT, PROFIT_WAIT } from "@noirwire/orderbook";
+import {
+  EXCHANGE_LAYOUT,
+  EXCHANGE_LAYOUT_NEXT,
+  HOME_PAGES_ON,
+  PROFIT_WAIT,
+} from "@noirwire/orderbook";
 import { prepareRequest } from "../scripts/fund-client.js";
 import { ManualClock } from "../src/engine/clock.js";
 import type { ChainExchange, ChainLayout } from "../src/rollup/chain-types.js";
@@ -97,12 +102,13 @@ const expectSameInstructions = (
 
 beforeEach(() => {
   chain.gates = 0;
+  chain.homePages = 0;
   chain.layoutWord = EXCHANGE_LAYOUT;
 });
 
 describe("a user's account opened and funded on the next layout", () => {
-  it("opens with open_trader_v4 and funds with deposit_v4, naming the principal while profit waits", async () => {
-    chain.gates = PROFIT_WAIT;
+  it("opens with open_trader_v4 and funds with deposit_v4, naming the principal while the pool is on", async () => {
+    chain.homePages = HOME_PAGES_ON;
 
     expectSameInstructions(await preparedOn("next"), [
       next.openTrader(gate.publicKey, owner.publicKey, firstOrderKeys(owner)),
@@ -110,7 +116,9 @@ describe("a user's account opened and funded on the next layout", () => {
     ]);
   });
 
-  it("funds with deposit_v4 and no principal while profit does not wait", async () => {
+  it("funds with deposit_v4 and no principal while the pool is off, whatever profit does", async () => {
+    chain.gates = PROFIT_WAIT;
+
     expectSameInstructions(await preparedOn("next"), [
       next.openTrader(gate.publicKey, owner.publicKey, firstOrderKeys(owner)),
       next.deposit(faucet.publicKey, ata, custody, owner.publicKey, COLLATERAL, AMOUNT),

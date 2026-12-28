@@ -48,6 +48,7 @@ export const markIsFresh = (
 const refusedBecause = (reading: ChainReading, market: ChainMarketReading): string | null => {
   if (reading.exchangePaused) return "the exchange is paused";
   if (!reading.quoteGuardOk) return "the quote guard has tripped, so no new risk opens";
+  if (market.status === "windingDown") return "the market is winding down";
   if (market.status === "paused") return "the market is paused";
   if (market.status === "reduceOnly") return "the market takes reduce-only orders alone";
   return null;
