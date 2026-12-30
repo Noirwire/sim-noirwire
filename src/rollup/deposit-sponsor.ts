@@ -6,7 +6,6 @@ import {
   sendAndConfirm,
 } from "@noirwire/orderbook";
 import {
-  type AccountInfo,
   type AccountMeta,
   type Connection,
   type Keypair,
@@ -19,6 +18,7 @@ import {
   ComputeBudgetProgram,
 } from "@solana/web3.js";
 import { base58Of } from "./base58.js";
+import { delegatedTo, delegationRecordOf, ephemeralBalanceOf } from "./ephemeral-balance.js";
 import { PROMISE_WINDOW_MS, type SponsorLedger } from "./sponsor-ledger.js";
 
 /** USDC on Solana mainnet, the only token a deposit is sponsored for. */
@@ -44,25 +44,36 @@ const RESERVATION_MS = 120_000;
 const BUDGET_WINDOW_MS = PROMISE_WINDOW_MS;
 const LOW_ON_SOL = "deposits cannot be sponsored right now: the sponsor is low on SOL";
 const TOKEN_ACCOUNT_AMOUNT_AT = 64;
-const EPHEMERAL_TOKEN_PROGRAM = new PublicKey("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
-const DELEGATION_PROGRAM = new PublicKey("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
-/** Where a delegation record names the validator the account is delegated to. */
-const DELEGATED_VALIDATOR_AT = 8;
 /** The rent of the delegation record (96 bytes) and metadata (125 bytes) a delegation makes, which only an undelegation gives back. */
 const DELEGATION_RENT_LAMPORTS = 1_228_275n;
 /** The rent of a wallet's own balance in the rollup (72 bytes). */
 const BALANCE_RENT_LAMPORTS = 515_000n;
+
+type MakingStep = Exclude<RollupBalanceStep, "wait">;
+
 /**
- * The worst making a wallet's balance show in the rollup can cost the sponsor, by step: the base
- * fee of its one signature and the delegation's rent, and on `create` the balance's rent and that of
- * the wallet's USDC account, which the transaction also makes should it be gone.
+ * The worst making a wallet's balance show in the rollup can cost the sponsor before its priority
+ * fee, by step: the base fee of its one signature and the delegation's rent, and on `create` the
+ * balance's rent and that of the wallet's USDC account, which the transaction also makes should it
+ * be gone.
  */
-const MAKING_LAMPORTS: Record<RollupBalanceStep, bigint> = {
-  wait: 0n,
+const MAKING_LAMPORTS: Record<MakingStep, bigint> = {
   delegate: BASE_FEE_LAMPORTS + DELEGATION_RENT_LAMPORTS,
   create:
     BASE_FEE_LAMPORTS + DELEGATION_RENT_LAMPORTS + BALANCE_RENT_LAMPORTS + ACCOUNT_RENT_LAMPORTS,
 };
+/** Solana's compute allowance for each instruction of a transaction that sets no limit. */
+const UNITS_PER_INSTRUCTION = 200_000;
+
+/** The compute unit limit and price of the transaction that makes a wallet's balance show in the rollup. */
+export interface MakingBudget {
+  units: number;
+  microLamports: bigint;
+}
+
+/** The priority fee a compute unit limit and price come to, in lamports, rounded up. */
+const priorityLamportsOf = (units: bigint, microLamports: bigint): bigint =>
+  (units * microLamports + 999_999n) / 1_000_000n;
 
 /** The ATA of `wallet` for USDC. */
 export const usdcAccountOf = (wallet: PublicKey): PublicKey =>
@@ -70,25 +81,6 @@ export const usdcAccountOf = (wallet: PublicKey): PublicKey =>
     [wallet.toBuffer(), TOKEN_PROGRAM.toBuffer(), USDC_MINT.toBuffer()],
     ASSOCIATED_TOKEN_PROGRAM,
   )[0];
-
-/** The wallet's own USDC balance on Solana, which the rollup shows as its token account once delegated. */
-const rollupBalanceAccountOf = (wallet: PublicKey): PublicKey =>
-  PublicKey.findProgramAddressSync(
-    [wallet.toBuffer(), USDC_MINT.toBuffer()],
-    EPHEMERAL_TOKEN_PROGRAM,
-  )[0];
-
-const delegationRecordOf = (account: PublicKey): PublicKey =>
-  PublicKey.findProgramAddressSync(
-    [Buffer.from("delegation"), account.toBuffer()],
-    DELEGATION_PROGRAM,
-  )[0];
-
-/** The validator a delegation record names, or null while the account is not delegated. */
-const delegatedTo = (record: AccountInfo<Buffer> | null): PublicKey | null =>
-  record && record.owner.equals(DELEGATION_PROGRAM) && record.lamports !== 0
-    ? new PublicKey(record.data.subarray(DELEGATED_VALIDATOR_AT, DELEGATED_VALIDATOR_AT + 32))
-    : null;
 
 /**
  * A wallet's own USDC balance in the rollup, as Solana holds it. The exchange pays a seat out only
@@ -130,14 +122,15 @@ export interface SponsorChain {
   tokenBalance(account: PublicKey): Promise<bigint | null>;
   rollupBalanceOf(wallet: PublicKey): Promise<RollupBalance>;
   /**
-   * Sends the client's transaction that makes the wallet's balance show in the rollup, `payer`
-   * paying and signing alone, and waits until it is confirmed. The one transaction the sponsor
-   * sends itself.
+   * Sends the client's transaction that makes the wallet's balance show in the rollup at
+   * `budget`'s compute unit limit and price, `payer` paying and signing alone, and waits until it
+   * is confirmed. The one transaction the sponsor sends itself.
    */
   makeRollupBalance(
-    step: Exclude<RollupBalanceStep, "wait">,
+    step: MakingStep,
     accounts: RollupBalanceAccounts,
     payer: Keypair,
+    budget: MakingBudget,
   ): Promise<void>;
 }
 
@@ -158,15 +151,23 @@ export const solanaSponsorChain = (connection: Connection): SponsorChain => ({
     return Buffer.from(info.data).readBigUInt64LE(TOKEN_ACCOUNT_AMOUNT_AT);
   },
   rollupBalanceOf: async (wallet) => {
-    const balance = rollupBalanceAccountOf(wallet);
+    const balance = ephemeralBalanceOf(wallet, USDC_MINT);
     const [onSolana, record] = await connection.getMultipleAccountsInfo(
       [balance, delegationRecordOf(balance)],
       "confirmed",
     );
     return { exists: Boolean(onSolana), delegatedTo: delegatedTo(record ?? null) };
   },
-  makeRollupBalance: async (step, accounts, payer) => {
-    await sendAndConfirm(connection, rollupBalanceTransaction(step, accounts).instructions, payer);
+  makeRollupBalance: async (step, accounts, payer, { units, microLamports }) => {
+    await sendAndConfirm(
+      connection,
+      [
+        ComputeBudgetProgram.setComputeUnitLimit({ units }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports }),
+        ...rollupBalanceTransaction(step, accounts).instructions,
+      ],
+      payer,
+    );
   },
 });
 
@@ -195,6 +196,8 @@ interface Layout {
   amounts: bigint[];
   /** The priority fee the transaction sets (compute unit limit times price, rounded up), in lamports, within its cap. */
   priorityLamports: bigint;
+  /** The compute unit price the transaction sets, in micro-lamports. */
+  microLamports: bigint;
   /** How many signatures the transaction requires, each of which costs the sponsor the base fee. */
   signatures: number;
 }
@@ -229,12 +232,12 @@ const budgetInstruction = (
     : null;
 };
 
-/** The priority fee in lamports (the compute unit limit times the price, rounded up), or a reason the two budget instructions are refused. */
+/** The priority fee in lamports (the compute unit limit times the price, rounded up) and the price, or a reason the two budget instructions are refused. */
 const checkBudget = (
   limitInstruction: TransactionInstruction,
   priceInstruction: TransactionInstruction,
   limits: DepositSponsorLimits,
-): bigint | { reason: string } => {
+): { priorityLamports: bigint; microLamports: bigint } | { reason: string } => {
   const limit = budgetInstruction(limitInstruction, SET_COMPUTE_UNIT_LIMIT, 5);
   if (!limit) return refuse("the first instruction must set the compute unit limit");
   const units = limit.readUInt32LE(1);
@@ -243,13 +246,14 @@ const checkBudget = (
   }
   const price = budgetInstruction(priceInstruction, SET_COMPUTE_UNIT_PRICE, 9);
   if (!price) return refuse("the second instruction must set the compute unit price");
-  const fee = (BigInt(units) * price.readBigUInt64LE(1) + 999_999n) / 1_000_000n;
-  if (fee > BigInt(limits.maxPriorityLamports)) {
+  const microLamports = price.readBigUInt64LE(1);
+  const priorityLamports = priorityLamportsOf(BigInt(units), microLamports);
+  if (priorityLamports > BigInt(limits.maxPriorityLamports)) {
     return refuse(
       `the priority fee (compute unit limit times price) must be at most ${limits.maxPriorityLamports} lamports`,
     );
   }
-  return fee;
+  return { priorityLamports, microLamports };
 };
 
 /** The wallet the ATA create makes an account for, paid by `payer`, or a reason it is refused. */
@@ -365,8 +369,8 @@ const layoutOf = (
   const [limit, price] = own;
   const create = hasCreate ? own[2] : undefined;
   const transfers = own.slice(hasCreate ? 3 : 2);
-  const priorityLamports = checkBudget(limit, price, limits);
-  if (typeof priorityLamports === "object") return priorityLamports;
+  const budget = checkBudget(limit, price, limits);
+  if (isRefusal(budget)) return budget;
   const sponsorAccount = usdcAccountOf(sponsor);
   /** On a fund the wallet may pay for the account itself, which then makes the wallet a writable signer. */
   const walletPays = kind === "fund" && create?.keys[0]?.pubkey.equals(signer) === true;
@@ -440,7 +444,7 @@ const layoutOf = (
     destination,
     sponsorPays,
     amounts,
-    priorityLamports,
+    ...budget,
     signatures,
   };
 };
@@ -496,6 +500,14 @@ const signedOnlyBySigner = (found: Parsed): boolean => {
   );
 };
 
+/** The transaction the sponsor sends to make a wallet's balance show in the rollup, and the worst it can cost. */
+interface Making {
+  step: MakingStep;
+  accounts: RollupBalanceAccounts;
+  budget: MakingBudget;
+  lamports: bigint;
+}
+
 interface DepositSponsorOptions {
   key: Keypair;
   /** The validator of the exchange's rollup, which a depositing wallet's own balance must be delegated to. */
@@ -517,8 +529,9 @@ interface DepositSponsorOptions {
  * signs a deposit the sponsor reads that balance: it refuses the deposit when the balance is
  * delegated to another validator, and when the balance is missing or delegated to none it sends
  * the client's transaction that makes it and delegates it to the exchange's rollup, paying and
- * signing alone, and waits until it is confirmed. That transaction is the only one it sends, and
- * the only use of its key besides co-signing.
+ * signing alone at the deposit's own compute unit price, and waits until it is confirmed. That
+ * transaction is the only one it sends, and the only use of its key besides co-signing. Its worst
+ * case, priority fee included, is promised with the deposit's.
  */
 export class DepositSponsorDesk {
   private readonly sponsor: PublicKey;
@@ -602,17 +615,17 @@ export class DepositSponsorDesk {
     return this.exclusive(async () => {
       const recheck = this.bindingProblem(kind, signer, layout.destination, keyAccount);
       if (recheck) return bad(recheck);
-      let making: RollupBalanceStep = "wait";
+      let step: RollupBalanceStep | { reason: string } = "wait";
       if (kind === "fund") {
         try {
-          const step = await this.rollupBalanceStepOf(signer);
-          if (typeof step === "object") return bad(step.reason);
-          making = step;
+          step = await this.rollupBalanceStepOf(signer);
         } catch {
           return unavailable("Solana did not answer, try again");
         }
+        if (typeof step === "object") return bad(step.reason);
       }
-      const lamports = this.worstCase(layout) + MAKING_LAMPORTS[making];
+      const making = step === "wait" ? null : this.makingOf(step, signer, layout.microLamports);
+      const lamports = this.worstCase(layout) + (making?.lamports ?? 0n);
       const unaffordable = this.affordabilityProblem(lamports);
       if (unaffordable) return unavailable(unaffordable);
       try {
@@ -625,17 +638,13 @@ export class DepositSponsorDesk {
       } catch {
         return unavailable("the sponsor could not write the deposit down, try again");
       }
-      if (making !== "wait") {
+      if (making) {
         try {
           await this.options.chain.makeRollupBalance(
-            making,
-            {
-              payer: this.sponsor,
-              owner: signer,
-              mint: USDC_MINT,
-              validator: this.options.validator,
-            },
+            making.step,
+            making.accounts,
             this.options.key,
+            making.budget,
           );
         } catch {
           return unavailable(
@@ -715,6 +724,30 @@ export class DepositSponsorDesk {
       );
     }
     return rollupBalanceStep(exists, delegatedTo, validator);
+  }
+
+  /**
+   * The sponsor's own transaction that makes `owner`'s balance show in the rollup, and its worst
+   * case. It is given the compute units Solana would give it without a limit, and the FUND's
+   * price, lowered just enough that its priority fee stays within the same cap as the FUND's.
+   */
+  private makingOf(step: MakingStep, owner: PublicKey, fundPrice: bigint): Making {
+    const accounts: RollupBalanceAccounts = {
+      payer: this.sponsor,
+      owner,
+      mint: USDC_MINT,
+      validator: this.options.validator,
+    };
+    const units =
+      rollupBalanceTransaction(step, accounts).instructions.length * UNITS_PER_INSTRUCTION;
+    const highest = (BigInt(this.options.limits.maxPriorityLamports) * 1_000_000n) / BigInt(units);
+    const microLamports = fundPrice < highest ? fundPrice : highest;
+    return {
+      step,
+      accounts,
+      budget: { units, microLamports },
+      lamports: MAKING_LAMPORTS[step] + priorityLamportsOf(BigInt(units), microLamports),
+    };
   }
 
   /** Why the sponsor cannot pay right now, or null. The read is cached briefly; a failed read is not cached. */

@@ -12,6 +12,7 @@ import { MemorySponsorLedger } from "../src/rollup/sponsor-ledger.js";
 import {
   DepositSponsorDesk,
   type DepositSponsorLimits,
+  type MakingBudget,
   type RollupBalance,
   type SponsorChain,
   USDC_MINT,
@@ -223,8 +224,13 @@ export class FakeSponsorChain implements SponsorChain {
   rollupBalances = new Map<string, RollupBalance>();
   /** The wallets whose own balance was read. */
   balancesRead: string[] = [];
-  /** The balances the sponsor made: the step, what it was made for, and who paid and signed. */
-  made: { step: "create" | "delegate"; accounts: RollupBalanceAccounts; payer: PublicKey }[] = [];
+  /** The balances the sponsor made: the step, what it was made for, who paid and signed, and its compute budget. */
+  made: {
+    step: "create" | "delegate";
+    accounts: RollupBalanceAccounts;
+    payer: PublicKey;
+    budget: MakingBudget;
+  }[] = [];
   makingFails = false;
 
   async simulate(transaction: VersionedTransaction) {
@@ -254,9 +260,10 @@ export class FakeSponsorChain implements SponsorChain {
     step: "create" | "delegate",
     accounts: RollupBalanceAccounts,
     payer: Keypair,
+    budget: MakingBudget,
   ) {
     if (this.makingFails) throw new Error("the transaction was not confirmed in time");
-    this.made.push({ step, accounts, payer: payer.publicKey });
+    this.made.push({ step, accounts, payer: payer.publicKey, budget });
   }
 }
 

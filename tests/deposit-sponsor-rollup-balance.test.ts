@@ -1,6 +1,7 @@
 import { rollupBalanceTransaction } from "@noirwire/orderbook";
 import {
   type AccountInfo,
+  ComputeBudgetProgram,
   type Connection,
   Keypair,
   PublicKey,
@@ -8,6 +9,7 @@ import {
   type TransactionInstruction,
 } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config/config.js";
 import {
   DepositSponsorDesk,
   type SponsorAnswer,
@@ -18,8 +20,10 @@ import {
 import { MemorySponsorLedger } from "../src/rollup/sponsor-ledger.js";
 import {
   LIMITS,
+  MAX_PRIORITY_LAMPORTS,
   VALIDATOR,
   deskFor,
+  fundInstructions,
   newRig,
   signedFund,
   signedReturn,
@@ -33,6 +37,16 @@ const DELEGATION_RENT = 576_800n + 651_475n;
 const DELEGATE_WORST_CASE = 5_000n + DELEGATION_RENT;
 /** Making a balance: the delegation, the balance's rent (72 bytes), and the wallet's USDC account should it be gone. */
 const CREATE_WORST_CASE = DELEGATE_WORST_CASE + 515_000n + 754_475n;
+/** The default FUND's compute unit price, in micro-lamports, which the sponsor's own transaction pays too. */
+const FUND_PRICE = 20_000n;
+/** Solana's default allowance of 200000 units for each instruction: three to make a balance, one to delegate it. */
+const CREATE_UNITS = 600_000;
+const DELEGATE_UNITS = 200_000;
+/** The priority fee of each at the default FUND's price: units times price, in lamports. */
+const CREATE_PRIORITY = 12_000n;
+const DELEGATE_PRIORITY = 4_000n;
+/** The configuration's default cap on one transaction's priority fee, under which the FUND's price stands for the making too. */
+const DEFAULT_PRIORITY_CAP = 1_000_000;
 
 const ownerOf = (rig: ReturnType<typeof newRig>) => rig.owner.publicKey.toBase58();
 
@@ -93,7 +107,7 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
     const desk = new DepositSponsorDesk({
       key: rig.sponsor,
       validator: VALIDATOR,
-      limits: LIMITS,
+      limits: { ...LIMITS, maxPriorityLamports: DEFAULT_PRIORITY_CAP },
       chain: solanaSponsorChain(solana.connection),
       ledger: new MemorySponsorLedger(),
     });
@@ -109,14 +123,16 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
     ]);
     expect(made.verifySignatures()).toBe(true);
     expect(shapeOf(made.instructions)).toEqual(
-      shapeOf(
-        rollupBalanceTransaction("create", {
+      shapeOf([
+        ComputeBudgetProgram.setComputeUnitLimit({ units: CREATE_UNITS }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: FUND_PRICE }),
+        ...rollupBalanceTransaction("create", {
           payer: sponsor,
           owner: rig.owner.publicKey,
           mint: USDC_MINT,
           validator: VALIDATOR,
         }).instructions,
-      ),
+      ]),
     );
     const ownerSigns = made.instructions.some(({ keys }) =>
       keys.some(({ pubkey, isSigner }) => isSigner && pubkey.equals(rig.owner.publicKey)),
@@ -151,7 +167,9 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
 
   it("only delegates a balance that exists on Solana but is delegated to no rollup", async () => {
     const rig = newRig();
-    const { desk, chain, ledger } = deskFor(rig);
+    const { desk, chain, ledger } = deskFor(rig, undefined, {
+      limits: { maxPriorityLamports: DEFAULT_PRIORITY_CAP },
+    });
     chain.rollupBalances.set(ownerOf(rig), { exists: true, delegatedTo: null });
 
     const answer = await desk.sponsorDeposit(ownerOf(rig), signedFund(rig));
@@ -167,10 +185,11 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
           validator: VALIDATOR,
         },
         payer: rig.sponsor.publicKey,
+        budget: { units: DELEGATE_UNITS, microLamports: FUND_PRICE },
       },
     ]);
     expect(ledger.written.promises.map(({ lamports }) => lamports)).toEqual([
-      String(FUND_WORST_CASE + DELEGATE_WORST_CASE),
+      String(FUND_WORST_CASE + DELEGATE_WORST_CASE + DELEGATE_PRIORITY),
     ]);
   });
 
@@ -185,11 +204,13 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
     refusedWith(answer, 503, "balance in the rollup could not be made");
   });
 
-  it("promises the making's worst case with the deposit's, against the same hourly budget", async () => {
+  it("promises the making's worst case and its priority fee with the deposit's, against the same hourly budget", async () => {
     const rig = newRig();
-    const withMaking = FUND_WORST_CASE + CREATE_WORST_CASE;
+    const withMaking = FUND_WORST_CASE + CREATE_WORST_CASE + CREATE_PRIORITY;
     const fundFor = async (hourlyLamports: bigint) => {
-      const { desk, chain, ledger } = deskFor(rig, undefined, { limits: { hourlyLamports } });
+      const { desk, chain, ledger } = deskFor(rig, undefined, {
+        limits: { hourlyLamports, maxPriorityLamports: DEFAULT_PRIORITY_CAP },
+      });
       chain.rollupBalances.set(ownerOf(rig), { exists: false, delegatedTo: null });
       const answer = await desk.sponsorDeposit(ownerOf(rig), signedFund(rig));
       return { answer, chain, ledger };
@@ -205,6 +226,51 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
     expect(enough.ledger.written.promises.map(({ lamports }) => lamports)).toEqual([
       String(withMaking),
     ]);
+  });
+
+  it("pays the FUND's price for its own transaction, lowered so its priority fee stays within the same cap", async () => {
+    const rig = newRig();
+    const { desk, chain, ledger } = deskFor(rig);
+    chain.rollupBalances.set(ownerOf(rig), { exists: false, delegatedTo: null });
+    const dearest = BigInt(MAX_PRIORITY_LAMPORTS) * 1_000_000n;
+    const fund = fundInstructions(rig, { units: 1, price: Number(dearest) });
+    /** The highest price at which the making's units stay within the cap, rounded down. */
+    const capped = dearest / BigInt(CREATE_UNITS);
+    const fundWorstCase = 15_000n + BigInt(MAX_PRIORITY_LAMPORTS) + 754_475n;
+
+    const answer = await desk.sponsorDeposit(ownerOf(rig), signedFund(rig, fund));
+
+    expect(answer.ok).toBe(true);
+    expect(chain.made.map(({ budget }) => budget)).toEqual([
+      { units: CREATE_UNITS, microLamports: capped },
+    ]);
+    expect(ledger.written.promises.map(({ lamports }) => lamports)).toEqual([
+      String(fundWorstCase + CREATE_WORST_CASE + BigInt(MAX_PRIORITY_LAMPORTS)),
+    ]);
+  });
+
+  it("lets 56 first deposits an hour through on the default budget at the dearest priority, and not 57", async () => {
+    const config = loadConfig({} as NodeJS.ProcessEnv);
+    const first = newRig();
+    const { desk, chain } = deskFor(first, undefined, {
+      bound: false,
+      limits: {
+        maxComputeUnits: 1_400_000,
+        maxPriorityLamports: config.DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS,
+        hourlyLamports: BigInt(config.DEPOSIT_SPONSOR_HOURLY_LAMPORTS),
+      },
+    });
+    const dearest = config.DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS * 1_000_000;
+    const signed: boolean[] = [];
+    for (let at = 0; at < 57; at += 1) {
+      const rig = { ...newRig(), sponsor: first.sponsor };
+      chain.rollupBalances.set(ownerOf(rig), { exists: false, delegatedTo: null });
+      const fund = fundInstructions(rig, { units: 1, price: dearest });
+      signed.push((await desk.sponsorDeposit(ownerOf(rig), signedFund(rig, fund))).ok);
+    }
+
+    expect(signed.filter(Boolean)).toHaveLength(56);
+    expect(signed.at(-1)).toBe(false);
   });
 
   it("still signs a return for a wallet whose balance is delegated elsewhere: the USDC goes back to the wallet on Solana, not into a seat", async () => {

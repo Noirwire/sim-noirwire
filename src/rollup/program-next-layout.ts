@@ -6,7 +6,6 @@
  * modules that import the package; everything else sees plain types.
  */
 import {
-  type AccountInfo,
   type Connection,
   type Keypair,
   PublicKey,
@@ -102,6 +101,7 @@ import {
 } from "../markets/program-chain.js";
 import { type LayoutFacts } from "../markets/program-layout-check.js";
 import { executed } from "./chain-types.js";
+import { delegatedTo, delegationRecordOf, ephemeralBalanceOf } from "./ephemeral-balance.js";
 import {
   type CustodyTokenRef,
   NO_ROOT_RECORD_ERROR,
@@ -890,31 +890,10 @@ export interface BalanceMaking {
   validator: PublicKey;
 }
 
-const EPHEMERAL_TOKEN_PROGRAM = new PublicKey("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
-const DELEGATION_PROGRAM = new PublicKey("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
-/** Where a delegation record names the validator the account is delegated to. */
-const DELEGATED_VALIDATOR_AT = 8;
-
 const SEALED_BALANCE_WAIT =
   "the exchange's custody is sealed, so the account is made by the owner's first deposit from Solana, which this service does not send";
 const DELEGATED_BALANCE_WAIT =
   "the owner's balance is delegated to the rollup, which has yet to show it";
-
-/** The owner's balance of `mint` on Solana, which the rollup shows as its token account once delegated. */
-const ephemeralBalanceOf = (owner: PublicKey, mint: PublicKey): PublicKey =>
-  PublicKey.findProgramAddressSync([owner.toBuffer(), mint.toBuffer()], EPHEMERAL_TOKEN_PROGRAM)[0];
-
-const delegationRecordOf = (account: PublicKey): PublicKey =>
-  PublicKey.findProgramAddressSync(
-    [Buffer.from("delegation"), account.toBuffer()],
-    DELEGATION_PROGRAM,
-  )[0];
-
-/** The validator a delegation record names, or null while the account is not delegated. */
-const delegatedTo = (record: AccountInfo<Buffer> | null): PublicKey | null =>
-  record && record.owner.equals(DELEGATION_PROGRAM) && record.lamports !== 0
-    ? new PublicKey(record.data.subarray(DELEGATED_VALIDATOR_AT, DELEGATED_VALIDATOR_AT + 32))
-    : null;
 
 /** One market of a withdrawer's seat on the next layout, and the owner's wallet for the collateral beside it. */
 export class NextLayoutWithdrawals implements WithdrawerChain {
