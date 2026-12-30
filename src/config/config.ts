@@ -268,8 +268,12 @@ const envSchema = z.object({
   DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS: positiveInt(1_000_000),
   /** The sponsor refuses (503) while its SOL, less what it has promised to spend, is under this many lamports. The default is 0.05 SOL. */
   DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS: positiveInt(50_000_000),
-  /** The most the sponsor promises to spend, worst case, on the signatures it gives out in any hour. The default is 0.1 SOL. */
-  DEPOSIT_SPONSOR_HOURLY_LAMPORTS: positiveInt(100_000_000),
+  /**
+   * The most the sponsor promises to spend, worst case, on the signatures it gives out and the wallet balances it makes in any hour.
+   * The default is 0.3 SOL: a wallet's first deposit can cost up to about 0.0053 SOL at the default priority cap (the deposit's fees
+   * and key account rent, and making and delegating the wallet's balance in the rollup with its fee), so 56 first deposits fit an hour.
+   */
+  DEPOSIT_SPONSOR_HOURLY_LAMPORTS: positiveInt(300_000_000),
   /** How many different deposit keys the sponsor makes for one wallet. Each new key costs the sponsor the rent of its USDC account. */
   DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER: positiveInt(2),
   /** How many times the sponsor co-signs a return for one deposit key. */

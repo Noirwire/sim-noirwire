@@ -136,10 +136,10 @@ start when a required one is missing or a key is not the one the deployment name
 | `SIGNED_OWNER_ACTIONS`                                                                        | no         | `1` opens accounts with a message the owner signs instead of a transaction (off by default; only after the program upgrade that adds the signed instructions)                                                                                                             |
 | `MAGICBLOCK_QUESTS_API_KEY`, `QUEST_GET_STARTED_ID`, `QUEST_THREE_DAYS_ID`, `QUEST_STREAK_ID` | no         | Quest points: with all four set, `/v1/quests/*` exists and completions are pushed to MagicBlock (see docs/DESIGN.md, "Quest points"); with any missing, none of it starts                                                                                                 |
 | `QUEST_FIRST_DEPOSIT_ID`, `QUEST_DEPOSIT_SPONSOR`                                             | no         | The "Make your first deposit" quest (see docs/DESIGN.md, "Quest points"): its quest number and the public key of the gasless fee sponsor. On only with both set; otherwise it is off and the other three behave as before                                                 |
-| `DEPOSIT_SPONSOR_SECRET_KEY_FILE`                                                             | no         | Mainnet: the keypair file of the deposit sponsor (see "Sponsored deposits"). Unset, the sponsor routes answer 503; with `QUEST_FIRST_DEPOSIT_ID` and `QUEST_DEPOSIT_SPONSOR` it also lets the first deposit quest count its deposits once the key has deposited gaslessly |
+| `DEPOSIT_SPONSOR_SECRET_KEY_FILE`                                                             | no         | Mainnet: the keypair file of the deposit sponsor (see "Sponsored deposits"). The deployment must then name its `validator`, or the service refuses to start. Unset, routes answer 503; with the two quest settings above, the first deposit quest counts gasless deposits |
 | `DEPOSIT_SPONSOR_FEE_ATOMS`, `DEPOSIT_SPONSOR_RENT_FEE_ATOMS`, `DEPOSIT_SPONSOR_MIN_ATOMS`    | no         | The fee the wallet pays the sponsor, the rent fee a transaction that makes a USDC account pays on top, and the least a deposit moves, in USDC atoms (10000, 150000 and 1000000)                                                                                           |
 | `DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS`                                                       | no         | The most priority fee a sponsored transaction may carry, its compute unit limit times its price, in lamports (1000000, 0.001 SOL)                                                                                                                                         |
-| `DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS`, `DEPOSIT_SPONSOR_HOURLY_LAMPORTS`                         | no         | The sponsor answers 503 when its SOL less its promised worst-case spending is under the first (50000000, 0.05 SOL), or the last hour's promises would pass the second (100000000, 0.1 SOL)                                                                                |
+| `DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS`, `DEPOSIT_SPONSOR_HOURLY_LAMPORTS`                         | no         | The sponsor answers 503 when its SOL less its promised worst-case spending is under the first (50000000, 0.05 SOL), or the last hour's promises would pass the second (300000000, 0.3 SOL)                                                                                |
 | `DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER`                                                          | no         | Different deposit keys the sponsor makes for one wallet (2); a FUND for another new key is refused                                                                                                                                                                        |
 | `DEPOSIT_SPONSOR_MAX_RETURNS`                                                                 | no         | Returns signed for one deposit key, to the wallet it was made for (3)                                                                                                                                                                                                     |
 | `DEPOSIT_SPONSOR_IP_PER_MINUTE`, `DEPOSIT_SPONSOR_OWNER_PER_MINUTE`                           | no         | Requests per minute to each sponsor route from one network address and for one owner (6 and 3)                                                                                                                                                                            |
@@ -552,12 +552,16 @@ maxMicroLamportsPerCu }`, the three amounts as decimal strings of USDC atoms (si
   could set the limit accept; every request is still checked against the real caps.
 - `POST /v1/deposit/sponsor` takes `{ owner, transaction }` (base64 legacy transaction, signed
   by the owner first) and answers `{ transaction }`: the same transaction with the sponsor's
-  signature added as fee payer. It is **never sent** by the service; the caller sends it.
+  signature added as fee payer. The service **never sends** that transaction; the caller does.
+  Before it signs, the service may send one transaction of its own, to make the owner's own
+  balance in the rollup (see below).
 - `POST /v1/deposit/sponsor-return` takes `{ key, owner?, transaction }`, the deposit key's
   own signed return of its whole USDC balance to a wallet, and answers `{ transaction }` the
   same way.
 
-The sponsor never pays rent it is not paid for in the same transaction. A FUND transaction is the
+Within a FUND or a return, the sponsor never pays rent it is not paid for in the same
+transaction. The rent it pays unpaid is for making a wallet's own balance in the rollup,
+described below. A FUND transaction is the
 compute unit limit and price (limit times price within `DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS`), the idempotent creation of the key's USDC account
 (which names the key, an ordinary on-curve wallet other than the owner and the sponsor, and so
 fixes the account the USDC goes to), a USDC `TransferChecked` of at least
@@ -580,10 +584,34 @@ no signer and do not name the sponsor. The sponsor is never a token authority or
 source, the deposit key is an ordinary on-curve wallet other than the owner and the sponsor,
 and version 0 transactions are refused. Before signing, the service simulates the transaction
 on mainnet with signature verification off and refuses one that fails, with Solana's reason.
+
+The exchange pays a seat out only into its wallet's own USDC balance in the rollup (the owner's
+ephemeral token account), and only while that balance is delegated to the exchange's validator.
+Anyone can make that balance for any wallet and delegate it to a validator nobody runs, and the
+seat could then never be paid. So before it signs a FUND the sponsor reads the owner's balance on
+Solana. Delegated to the deployment's `validator`: nothing more is done. Delegated to another
+validator: the FUND is refused (400) with that reason, before anything is promised or written
+down. Missing, or delegated to none: the sponsor sends the order book client's transaction that
+makes the balance (and the owner's USDC account, should it be gone) and delegates it to the
+exchange's validator. The sponsor pays and is the only signer, the owner signs nothing, and the
+FUND is signed only once that transaction is confirmed (503 otherwise). It sets a compute unit
+limit of 200,000 per instruction, what Solana gives a transaction that sets none, and the FUND's
+own compute unit price, lowered when needed so its priority fee stays within
+`DEPOSIT_SPONSOR_MAX_PRIORITY_LAMPORTS`. It is the only transaction the service sends. On a
+wallet's first deposit it costs the sponsor up to 2,502,750 lamports (about 0.0025 SOL) plus its
+priority fee: the base fee, the rent of the balance (515,000), of the delegation record and
+metadata (1,228,275, which only an undelegation gives back) and of the owner's USDC account
+should it be gone (754,475). The owner pays none of it. A return does not read the balance: its
+USDC goes back to a wallet on Solana.
+
 Each signature it gives out is promised its worst case (the base fee of every signature the
 transaction requires, the priority fee at the transaction's own limit and price, and the rent of
-the account when the transaction makes it) until its blockhash has expired (120 seconds). The
-promises are kept in the file below, so a restart forgets none of them. It answers 503 while
+the account when the transaction makes it) until its blockhash has expired (120 seconds). A
+FUND's promise also holds the worst case of the transaction that makes the owner's balance,
+when one is sent: its base fee, the rent it pays and its priority fee. At the default caps a
+wallet's first deposit is promised up to 5,272,225 lamports (about 0.0053 SOL), so the default
+hourly limit lets 56 of them through. The promises are kept in the file below, so a restart
+forgets none of them. It answers 503 while
 its SOL less those promises is under `DEPOSIT_SPONSOR_MIN_SOL_LAMPORTS`, and once the promises of the last hour would pass
 `DEPOSIT_SPONSOR_HOURLY_LAMPORTS`. It writes down, in `deposit-sponsor.json` under `DATA_DIR` and
 before it hands a signature back (a failed write answers 503 and changes nothing), which wallet
