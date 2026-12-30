@@ -189,7 +189,8 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
       },
     ]);
     expect(ledger.written.promises.map(({ lamports }) => lamports)).toEqual([
-      String(FUND_WORST_CASE + DELEGATE_WORST_CASE + DELEGATE_PRIORITY),
+      String(DELEGATE_WORST_CASE + DELEGATE_PRIORITY),
+      String(FUND_WORST_CASE),
     ]);
   });
 
@@ -204,9 +205,10 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
     refusedWith(answer, 503, "balance in the rollup could not be made");
   });
 
-  it("promises the making's worst case and its priority fee with the deposit's, against the same hourly budget", async () => {
+  it("holds the making's worst case and its priority fee with the deposit's against the same hourly budget, and writes each down", async () => {
     const rig = newRig();
-    const withMaking = FUND_WORST_CASE + CREATE_WORST_CASE + CREATE_PRIORITY;
+    const making = CREATE_WORST_CASE + CREATE_PRIORITY;
+    const withMaking = FUND_WORST_CASE + making;
     const fundFor = async (hourlyLamports: bigint) => {
       const { desk, chain, ledger } = deskFor(rig, undefined, {
         limits: { hourlyLamports, maxPriorityLamports: DEFAULT_PRIORITY_CAP },
@@ -224,7 +226,8 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
     expect(enough.answer.ok).toBe(true);
     expect(enough.chain.made.map(({ step }) => step)).toEqual(["create"]);
     expect(enough.ledger.written.promises.map(({ lamports }) => lamports)).toEqual([
-      String(withMaking),
+      String(making),
+      String(FUND_WORST_CASE),
     ]);
   });
 
@@ -245,7 +248,8 @@ describe("a sponsored deposit makes sure the exchange can pay the wallet's seat 
       { units: CREATE_UNITS, microLamports: capped },
     ]);
     expect(ledger.written.promises.map(({ lamports }) => lamports)).toEqual([
-      String(fundWorstCase + CREATE_WORST_CASE + BigInt(MAX_PRIORITY_LAMPORTS)),
+      String(CREATE_WORST_CASE + BigInt(MAX_PRIORITY_LAMPORTS)),
+      String(fundWorstCase),
     ]);
   });
 

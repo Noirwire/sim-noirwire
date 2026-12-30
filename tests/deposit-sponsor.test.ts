@@ -81,7 +81,7 @@ describe("a sponsored deposit that is exactly the contract's shape", () => {
     expect(after.signatures[1].signature?.equals(before.signatures[1].signature as Buffer)).toBe(
       true,
     );
-    expect(chain.simulated).toHaveLength(1);
+    expect(chain.simulated).toHaveLength(2);
   });
 
   it("is signed with Phantom-style assertions and a raised unit limit", async () => {

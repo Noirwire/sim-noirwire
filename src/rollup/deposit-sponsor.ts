@@ -19,7 +19,7 @@ import {
 } from "@solana/web3.js";
 import { base58Of } from "./base58.js";
 import { delegatedTo, delegationRecordOf, ephemeralBalanceOf } from "./ephemeral-balance.js";
-import { PROMISE_WINDOW_MS, type SponsorLedger } from "./sponsor-ledger.js";
+import { type Change, PROMISE_WINDOW_MS, type SponsorLedger } from "./sponsor-ledger.js";
 
 /** USDC on Solana mainnet, the only token a deposit is sponsored for. */
 export const USDC_MINT = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
@@ -531,7 +531,10 @@ interface DepositSponsorOptions {
  * the client's transaction that makes it and delegates it to the exchange's rollup, paying and
  * signing alone at the deposit's own compute unit price, and waits until it is confirmed. That
  * transaction is the only one it sends, and the only use of its key besides co-signing. Its worst
- * case, priority fee included, is promised with the deposit's.
+ * case, priority fee included, must fit the limits together with the deposit's, and is written
+ * down before it is sent; the deposit's key and promise are written down only once it is
+ * confirmed. A request is simulated again once it holds the exclusive step and again after that
+ * transaction, so one whose blockhash expired meanwhile is refused rather than signed.
  */
 export class DepositSponsorDesk {
   private readonly sponsor: PublicKey;
@@ -606,15 +609,17 @@ export class DepositSponsorDesk {
       }
       const problem = await this.sponsorProblem();
       if (problem) return unavailable(problem);
-      const simulated = await this.options.chain.simulate(found.transaction);
-      if (simulated.err !== null) return bad(simulationReason(simulated.err, simulated.logs));
     } catch {
       return unavailable("Solana did not answer, try again");
     }
+    const refused = await this.simulationRefusal(found);
+    if (refused) return refused;
 
     return this.exclusive(async () => {
       const recheck = this.bindingProblem(kind, signer, layout.destination, keyAccount);
       if (recheck) return bad(recheck);
+      const expiredWhileQueued = await this.simulationRefusal(found);
+      if (expiredWhileQueued) return expiredWhileQueued;
       let step: RollupBalanceStep | { reason: string } = "wait";
       if (kind === "fund") {
         try {
@@ -625,33 +630,22 @@ export class DepositSponsorDesk {
         if (typeof step === "object") return bad(step.reason);
       }
       const making = step === "wait" ? null : this.makingOf(step, signer, layout.microLamports);
-      const lamports = this.worstCase(layout) + (making?.lamports ?? 0n);
-      const unaffordable = this.affordabilityProblem(lamports);
+      const worstCase = this.worstCase(layout);
+      const unaffordable = this.affordabilityProblem(worstCase + (making?.lamports ?? 0n));
       if (unaffordable) return unavailable(unaffordable);
-      try {
-        await this.options.ledger.commit({
-          promise: { atMs: this.nowMs(), lamports },
-          ...(kind === "fund"
-            ? { bind: { key: keyAccount.toBase58(), owner: signer.toBase58() } }
-            : { returned: keyAccount.toBase58() }),
-        });
-      } catch {
-        return unavailable("the sponsor could not write the deposit down, try again");
-      }
       if (making) {
-        try {
-          await this.options.chain.makeRollupBalance(
-            making.step,
-            making.accounts,
-            this.options.key,
-            making.budget,
-          );
-        } catch {
-          return unavailable(
-            "the wallet's own balance in the rollup could not be made, so the deposit was not signed: try again",
-          );
-        }
+        const unmade = await this.makeRollupBalance(making);
+        if (unmade) return unmade;
+        const expiredWhileMaking = await this.simulationRefusal(found);
+        if (expiredWhileMaking) return expiredWhileMaking;
       }
+      const unwritten = await this.write({
+        promise: { atMs: this.nowMs(), lamports: worstCase },
+        ...(kind === "fund"
+          ? { bind: { key: keyAccount.toBase58(), owner: signer.toBase58() } }
+          : { returned: keyAccount.toBase58() }),
+      });
+      if (unwritten) return unwritten;
 
       found.transaction.sign([this.options.key]);
       const signed = Buffer.from(found.transaction.serialize());
@@ -662,6 +656,49 @@ export class DepositSponsorDesk {
       if (!complete) throw new Error("the sponsor's own signature did not verify");
       return { ok: true, transaction: signed.toString("base64") } as SponsorAnswer;
     });
+  }
+
+  /** Solana's refusal of the transaction as it stands now, or null; a blockhash that has expired asks for a fresh signature. */
+  private async simulationRefusal(found: Parsed): Promise<SponsorAnswer | null> {
+    try {
+      const { err, logs } = await this.options.chain.simulate(found.transaction);
+      return err === null ? null : bad(simulationReason(err, logs));
+    } catch {
+      return unavailable("Solana did not answer, try again");
+    }
+  }
+
+  /**
+   * Sends the transaction that makes the wallet's balance, its worst case written down first and
+   * kept should the send fail, since a sent transaction may still land. Null once it is confirmed.
+   */
+  private async makeRollupBalance(making: Making): Promise<SponsorAnswer | null> {
+    const unwritten = await this.write({
+      promise: { atMs: this.nowMs(), lamports: making.lamports },
+    });
+    if (unwritten) return unwritten;
+    try {
+      await this.options.chain.makeRollupBalance(
+        making.step,
+        making.accounts,
+        this.options.key,
+        making.budget,
+      );
+      return null;
+    } catch {
+      return unavailable(
+        "the wallet's own balance in the rollup could not be made, so the deposit was not signed: try again",
+      );
+    }
+  }
+
+  private async write(change: Change): Promise<SponsorAnswer | null> {
+    try {
+      await this.options.ledger.commit(change);
+      return null;
+    } catch {
+      return unavailable("the sponsor could not write the deposit down, try again");
+    }
   }
 
   private lock: Promise<unknown> = Promise.resolve();

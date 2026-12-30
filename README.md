@@ -606,9 +606,15 @@ USDC goes back to a wallet on Solana.
 
 Each signature it gives out is promised its worst case (the base fee of every signature the
 transaction requires, the priority fee at the transaction's own limit and price, and the rent of
-the account when the transaction makes it) until its blockhash has expired (120 seconds). A
-FUND's promise also holds the worst case of the transaction that makes the owner's balance,
-when one is sent: its base fee, the rent it pays and its priority fee. At the default caps a
+the account when the transaction makes it) until its blockhash has expired (120 seconds). When
+the owner's balance has to be made, the FUND must fit the limits together with that
+transaction's worst case (its base fee, the rent it pays and its priority fee), which is written
+down as a promise of its own before it is sent and kept should the send fail, since a sent
+transaction may still land. The FUND's promise and its key are written down only once that
+transaction is confirmed, so a failed one takes none of the wallet's keys. Requests take turns,
+and each is simulated again once its turn comes, and a FUND again after that transaction, before
+anything is written down for it: one whose blockhash expired meanwhile is refused (400) as too
+old, and no return is counted for it. At the default caps a
 wallet's first deposit is promised up to 5,272,225 lamports (about 0.0053 SOL), so the default
 hourly limit lets 56 of them through. The promises are kept in the file below, so a restart
 forgets none of them. It answers 503 while
