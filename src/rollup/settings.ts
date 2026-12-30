@@ -17,6 +17,8 @@ const deploymentSchema = z.object({
   programId: address,
   gate: address,
   faucet: address.optional(),
+  /** The rollup's validator, which a withdrawer delegates its owner's token account to. */
+  validator: address.optional(),
   depositUrl: z.url(),
   tokens: z.array(
     z.object({

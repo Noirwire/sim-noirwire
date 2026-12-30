@@ -5,7 +5,13 @@
  * withdrawer and a vault depositor reach of their seats. With `program.ts` it is one of the two
  * modules that import the package; everything else sees plain types.
  */
-import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import {
+  type AccountInfo,
+  type Connection,
+  type Keypair,
+  PublicKey,
+  type TransactionInstruction,
+} from "@solana/web3.js";
 import {
   CORE4,
   EXCHANGE_LAYOUT_NEXT,
@@ -15,13 +21,10 @@ import {
   InstructionsV4,
   MARKET_STATUS,
   MIN_PROFIT_WAIT,
-  MarginInstructionsV4,
   NEW_CLAIMS,
   ORACLE_HEALTH,
   POOL_PAGE_NUMBERS,
   PROFIT_WAIT,
-  RESULT_MARGIN_MODE,
-  RESULT_MOVE_ISOLATED,
   RISK_ROWS_PER_PAGE,
   SESSION,
   SHARED_BUDGET,
@@ -47,6 +50,8 @@ import {
   marketsWithExt,
   maxRemovable,
   riskRowOf,
+  rollupBalanceStep,
+  rollupBalanceTransaction,
   vaultEntryOf,
   viewBucketCash,
   viewOverflow,
@@ -80,6 +85,7 @@ import type {
 } from "../bots/vault-depositor.js";
 import type {
   Deposited,
+  WalletMade,
   WithdrawerChain,
   WithdrawerMarket,
   WithdrawerReading,
@@ -222,18 +228,16 @@ export class ExitTraderCalls extends NextLayoutCalls {
 const COLLATERAL_ASSET = { collateral: true } as const;
 
 /**
- * What a seat of its own signs with on the next layout beyond its orders: the isolated margin
- * calls, a deposit from and a withdrawal to the owner's wallet, and the vault's calls, each valued
- * against the pages the root record lists. A payment of collateral names the seat's principal once
- * the pool is on, as the program asks of every one then.
+ * What a seat of its own signs with on the next layout beyond its orders: a deposit from and a
+ * withdrawal to the owner's wallet, and the vault's calls, each valued against the pages the root
+ * record lists. A payment of collateral names the seat's principal once the pool is on, as the
+ * program asks of every one then. The isolated margin calls are the client's own.
  */
 export class OwnSeatCalls extends ExitTraderCalls {
-  private readonly margin: MarginInstructionsV4;
   private readonly vaultCalls: VaultInstructionsV4;
 
   constructor(programId: PublicKey) {
     super(programId);
-    this.margin = new MarginInstructionsV4(programId);
     this.vaultCalls = new VaultInstructionsV4(programId);
   }
 
@@ -247,15 +251,6 @@ export class OwnSeatCalls extends ExitTraderCalls {
 
   private get valuedPages(): ValuedCall {
     return { riskPages: this.riskPages, poolPages: this.poolPages };
-  }
-
-  /** The market the seat holds in isolated margin sits in an inline slot, so the margin calls name no pool page. */
-  setMarginMode(call: OrderKeyCall, isolated: boolean): TransactionInstruction {
-    return this.margin.setMarginMode({ ...call, poolPages: [] }, isolated);
-  }
-
-  moveIsolated(call: OrderKeyCall, amount: bigint): TransactionInstruction {
-    return this.margin.moveIsolated({ ...call, poolPages: [], riskPages: this.riskPages }, amount);
   }
 
   depositFromWallet(
@@ -756,11 +751,26 @@ const takerMarketOf = async (
   return { mark: row.mark, tick, minSize, minNotional };
 };
 
+/** Whether the market's mark may act at `nowSeconds`: its session open, not paused, healthy, not wound down and freshly priced. */
+const mayAct = (row: RiskRow, nowSeconds: number): boolean => {
+  const age = BigInt(nowSeconds) - row.publishTime;
+  return (
+    row.session !== SESSION.closed &&
+    row.status !== MARKET_STATUS.paused &&
+    row.oracleHealth === ORACLE_HEALTH.healthy &&
+    row.woundDown === 0 &&
+    row.mark > 0n &&
+    age >= 0n &&
+    age <= BigInt(row.maxPriceAge)
+  );
+};
+
 /**
  * Whether the profit wait holds back a withdrawal above the principal now, and still will a minute
  * from now, as the root record and the perpetual markets' rows show it: while any market records a
- * shortfall or a perpetual market's incident is open or its price source unhealthy, and until the
- * wait has passed since the last one settled.
+ * shortfall, a perpetual market's incident is open, its price source unhealthy or a debt on it waits
+ * for the market, or it owes a debt while its mark may not act, and until the wait has passed since
+ * the last one settled.
  */
 const profitWaitsAt = (rows: Rows, nowSeconds: number): boolean => {
   if (!gatesOpen(rows.root, PROFIT_WAIT | GROUP_CAPS | SIZING)) return false;
@@ -770,7 +780,13 @@ const profitWaitsAt = (rows: Rows, nowSeconds: number): boolean => {
   });
   const unsettled =
     [...rows.rows.values()].some((row) => row.uncoveredShortfall > 0n) ||
-    perps.some((row) => row.incidentOpen !== 0 || row.oracleHealth !== ORACLE_HEALTH.healthy);
+    perps.some(
+      (row) =>
+        row.incidentOpen !== 0 ||
+        row.oracleHealth !== ORACLE_HEALTH.healthy ||
+        row.debtWaits !== 0 ||
+        (row.owing !== 0 && !mayAct(row, nowSeconds)),
+    );
   if (unsettled) return true;
   const lastSettled = perps.reduce((latest, row) => maxBigInt(latest, row.settledAt), 0n);
   const wait = BigInt(Math.max(lossSettingsOf(rows.rootData).profitWait, MIN_PROFIT_WAIT));
@@ -834,9 +850,7 @@ export class NextLayoutIsolated implements IsolatedChain {
 
   async setMode(isolated: boolean): Promise<ModeSwitched> {
     try {
-      await this.trader.keyedCall(RESULT_MARGIN_MODE, this.marketId, (call) =>
-        this.calls.setMarginMode(call, isolated),
-      );
+      await this.trader.setMarginMode(this.marketId, isolated);
       return { switched: true };
     } catch (error) {
       return { refused: refusalLabel(keyedRefusal(error)) };
@@ -845,9 +859,7 @@ export class NextLayoutIsolated implements IsolatedChain {
 
   async move(amount: bigint): Promise<BucketMoved> {
     try {
-      const result = await this.trader.keyedCall(RESULT_MOVE_ISOLATED, this.marketId, (call) =>
-        this.calls.moveIsolated(call, amount),
-      );
+      const result = await this.trader.moveIsolated(this.marketId, amount);
       return { cash: BigInt.asIntN(64, result.filled) };
     } catch (error) {
       const code = keyedRefusal(error);
@@ -859,6 +871,39 @@ export class NextLayoutIsolated implements IsolatedChain {
     return takeOn(this.trader, this.marketId, order);
   }
 }
+
+/** What makes the owner's token account in the rollup on Solana: the connection, who pays and the rollup's validator. */
+export interface BalanceMaking {
+  solana: Connection;
+  payer: Keypair;
+  validator: PublicKey;
+}
+
+const EPHEMERAL_TOKEN_PROGRAM = new PublicKey("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
+const DELEGATION_PROGRAM = new PublicKey("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
+/** Where a delegation record names the validator the account is delegated to. */
+const DELEGATED_VALIDATOR_AT = 8;
+
+const SEALED_BALANCE_WAIT =
+  "the exchange's custody is sealed, so the account is made by the owner's first deposit from Solana, which this service does not send";
+const DELEGATED_BALANCE_WAIT =
+  "the owner's balance is delegated to the rollup, which has yet to show it";
+
+/** The owner's balance of `mint` on Solana, which the rollup shows as its token account once delegated. */
+const ephemeralBalanceOf = (owner: PublicKey, mint: PublicKey): PublicKey =>
+  PublicKey.findProgramAddressSync([owner.toBuffer(), mint.toBuffer()], EPHEMERAL_TOKEN_PROGRAM)[0];
+
+const delegationRecordOf = (account: PublicKey): PublicKey =>
+  PublicKey.findProgramAddressSync(
+    [Buffer.from("delegation"), account.toBuffer()],
+    DELEGATION_PROGRAM,
+  )[0];
+
+/** The validator a delegation record names, or null while the account is not delegated. */
+const delegatedTo = (record: AccountInfo<Buffer> | null): PublicKey | null =>
+  record && record.owner.equals(DELEGATION_PROGRAM) && record.lamports !== 0
+    ? new PublicKey(record.data.subarray(DELEGATED_VALIDATOR_AT, DELEGATED_VALIDATOR_AT + 32))
+    : null;
 
 /** One market of a withdrawer's seat on the next layout, and the owner's wallet for the collateral beside it. */
 export class NextLayoutWithdrawals implements WithdrawerChain {
@@ -872,6 +917,7 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
     token: CustodyTokenRef,
     /** Tops the seat's collateral up from the faucet. */
     readonly topUp: () => Promise<void>,
+    private readonly making: BalanceMaking,
   ) {
     this.token = custodyTokenOf(token);
     this.wallet = associatedTokenAddress(new PublicKey(trader.address), this.token.mint);
@@ -904,6 +950,31 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
           : null,
       profitWaits: !paused && profitWaitsAt(rows, nowSeconds),
     };
+  }
+
+  /**
+   * On public custody, sends the SDK's transaction that makes the owner's balance on Solana and
+   * delegates it to the rollup, the faucet paying and the owner signing. On sealed custody only
+   * the first deposit's own move from Solana makes it, so nothing is sent here.
+   */
+  async makeWallet(): Promise<WalletMade> {
+    const { mint } = this.token;
+    const exchange = await this.trader.account(this.calls.addresses.exchange);
+    const listed = exchange && decodeExchange(exchange).tokens.find((t) => t.mint.equals(mint));
+    if (!listed) throw new Error("the exchange does not list the collateral token");
+    if (listed.custodyVisibility !== "public") return { waits: SEALED_BALANCE_WAIT };
+    const { solana, payer, validator } = this.making;
+    const owner = new PublicKey(this.trader.address);
+    const balance = ephemeralBalanceOf(owner, mint);
+    const [onSolana, record] = await solana.getMultipleAccountsInfo([
+      balance,
+      delegationRecordOf(balance),
+    ]);
+    const step = rollupBalanceStep(Boolean(onSolana), delegatedTo(record ?? null), validator);
+    if (step === "wait") return { waits: DELEGATED_BALANCE_WAIT };
+    const made = rollupBalanceTransaction(step, { payer: payer.publicKey, owner, mint, validator });
+    await this.trader.sendOnSolana(solana, made.instructions, payer);
+    return { made: true };
   }
 
   async deposit(amount: bigint): Promise<Deposited> {

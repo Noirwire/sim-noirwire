@@ -8,6 +8,7 @@ import {
   type WithdrawerCounter,
   type WithdrawerMarket,
   type WithdrawerReading,
+  type WalletMade,
   Withdrawer,
   type Withdrawn,
 } from "../src/bots/withdrawer.js";
@@ -45,6 +46,9 @@ class FakeWithdrawerChain implements WithdrawerChain {
   holdsNothing = false;
   /** The program holds back every withdrawal while profit waits, at or below the principal too. */
   holdsEverything = false;
+  /** Why the owner's token account cannot be made; null when asking makes it at once. */
+  walletWaits: string | null = null;
+  walletsMade = 0;
 
   async market(): Promise<WithdrawerMarket> {
     return {
@@ -77,6 +81,13 @@ class FakeWithdrawerChain implements WithdrawerChain {
       minBigInt(this.principal, this.collateral > 0n ? this.collateral : 0n) + amount;
     this.collateral += amount;
     return { landed: true };
+  }
+
+  async makeWallet(): Promise<WalletMade> {
+    if (this.walletWaits !== null) return { waits: this.walletWaits };
+    this.walletsMade += 1;
+    this.wallet = 0n;
+    return { made: true };
   }
 
   async topUp(): Promise<void> {
@@ -203,9 +214,22 @@ describe("the withdrawer's cycle", () => {
     expect(lines).toEqual([]);
   });
 
-  it("waits, saying so once, while the owner has no token account to withdraw to", async () => {
+  it("makes the owner's token account when it has none to withdraw to, then goes on with its cycle", async () => {
     const chain = new FakeWithdrawerChain();
     chain.wallet = null;
+    const { withdrawer, lines } = withdrawerOn(chain);
+
+    await run(withdrawer, chain, 14);
+
+    expect(chain.walletsMade).toBe(1);
+    expect(chain.withdrawals.length).toBeGreaterThan(0);
+    expect(lines).toEqual([]);
+  });
+
+  it("waits, saying once why, while the owner's token account cannot be made", async () => {
+    const chain = new FakeWithdrawerChain();
+    chain.wallet = null;
+    chain.walletWaits = "the custody is sealed";
     const { withdrawer, lines } = withdrawerOn(chain);
 
     await run(withdrawer, chain, 4);
@@ -214,6 +238,7 @@ describe("the withdrawer's cycle", () => {
     expect(chain.orders).toEqual([]);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("no token account");
+    expect(lines[0]).toContain("the custody is sealed");
   });
 });
 

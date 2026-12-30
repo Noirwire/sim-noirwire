@@ -259,7 +259,7 @@ describe("the isolated traders, withdrawers and vault depositors beside the hous
       place: vi.fn(),
     }) satisfies IsolatedChain;
 
-  /** An owner with no token account for the collateral: the withdrawer waits for one. */
+  /** An owner with no token account for the collateral, which cannot be made: the withdrawer waits for one. */
   const withdrawerChain = () =>
     ({
       market: vi.fn(async () => market),
@@ -270,6 +270,7 @@ describe("the isolated traders, withdrawers and vault depositors beside the hous
         wallet: null,
         profitWaits: false,
       })),
+      makeWallet: vi.fn(async () => ({ waits: "the custody is sealed" })),
       deposit: vi.fn(),
       topUp: vi.fn(),
       withdraw: vi.fn(),

@@ -600,6 +600,18 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
         ? () => {
             const collateral = deployedToken(settings.deployment, COLLATERAL_TOKEN);
             if (!collateral) throw new Error("the deployment lists no collateral token");
+            const { faucet } = settings;
+            const { validator } = settings.deployment;
+            if (!faucet || !validator) {
+              throw new Error(
+                "withdrawers need the deployment's faucet and validator, to make each owner's token account in the rollup",
+              );
+            }
+            const making = {
+              solana: connectionTo(settings.solanaRpcUrl),
+              payer: faucet,
+              validator: new PublicKey(validator),
+            };
             return Promise.all(
               withdrawerRoles.map(async ({ key }, at) => ({
                 key,
@@ -609,6 +621,7 @@ export const rollupWiring = (options: RollupWiringOptions): VenueWiring => {
                   marketOfBot(at),
                   collateral,
                   () => venue.deposit(key, "nUSD", WITHDRAWER_NUSD),
+                  making,
                 ),
                 count: (counter: WithdrawerCounter, by: number) =>
                   data.stats.recordWithdrawals(counter, by),

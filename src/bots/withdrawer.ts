@@ -27,11 +27,14 @@ export interface WithdrawerReading {
 
 export type Deposited = { landed: true } | { refused: string };
 export type Withdrawn = { landed: true } | { refused: string; profitWaiting: boolean };
+export type WalletMade = { made: true } | { waits: string };
 
 /** One seat and its owner's wallet, as the withdrawer reaches them. A call that never ran throws. */
 export interface WithdrawerChain {
   market(): Promise<WithdrawerMarket>;
   read(): Promise<WithdrawerReading>;
+  /** Makes the owner's token account, which a withdrawal pays into, or says why it waits for one instead. */
+  makeWallet(): Promise<WalletMade>;
   /** Pays `amount` from the wallet into collateral, naming the seat's principal. */
   deposit(amount: bigint): Promise<Deposited>;
   /** Tops collateral up from the faucet. */
@@ -112,7 +115,7 @@ export class Withdrawer {
   async tick(): Promise<void> {
     try {
       const reading = await this.chain.read();
-      if (reading.wallet === null) return this.waitForWallet();
+      if (reading.wallet === null) return await this.makeWallet();
       this.walletNoted = false;
       const market = await this.chain.market();
       if (!this.started) {
@@ -130,11 +133,12 @@ export class Withdrawer {
     }
   }
 
-  private waitForWallet(): void {
-    if (this.walletNoted) return;
+  private async makeWallet(): Promise<void> {
+    const made = await this.chain.makeWallet();
+    if (!("waits" in made) || this.walletNoted) return;
     this.walletNoted = true;
     this.options.report(
-      `${this.options.name}: the owner has no token account for the collateral in the rollup, so a withdrawal has nowhere to land: the withdrawer waits for one`,
+      `${this.options.name}: the owner has no token account for the collateral in the rollup, so a withdrawal has nowhere to land: the withdrawer waits for one, as ${made.waits}`,
     );
   }
 
