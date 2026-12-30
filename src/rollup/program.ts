@@ -63,7 +63,6 @@ import {
   type ExitSpec,
   type OwnerMessageForm,
   type MarketParams,
-  type OrderKeyCall,
   type OrderResult,
   type PriceFeed,
   type Settled,
@@ -121,7 +120,7 @@ import { fetchWithin } from "./timeouts.js";
 import { ProgramRefused, confirmedWithin, sendDepositAndConfirm } from "./transactions.js";
 
 export type { OwnerMessageForm };
-export const CLIENT_RELEASE = "@noirwire/orderbook 0.13.0";
+export const CLIENT_RELEASE = "@noirwire/orderbook 0.16.0";
 /** How long an owner's signed action stays valid, on the rollup's clock. The program allows 120 seconds. */
 const OWNER_ACTION_LIFETIME_SECONDS = 100;
 /** The program's error number for "the exchange has opened its daily limit of new seats". */
@@ -139,16 +138,6 @@ const SIGN_IN_TIMEOUT_MS = 10_000;
 const NO_RESTING_EXPIRY = 0n;
 /** How long a call the owner signs is waited for before its outcome counts as not known. */
 const OWNER_CALL_CONFIRM_MS = 30_000;
-
-/** The client's one path for an order-key call other than an order, which every such public call of it takes. */
-interface KeyedClient {
-  keyed(
-    kind: number,
-    marketId: number,
-    build: (call: OrderKeyCall) => TransactionInstruction,
-    extend: boolean,
-  ): Promise<OrderResult & Timing>;
-}
 
 /** What became of a call the owner signed: it ran, or the program refused it with this error number. */
 type OwnerCalled = { ran: true } | { refused: number | null };
@@ -1325,24 +1314,42 @@ export class ProgramTrader {
   }
 
   /**
-   * One order-key call on `marketId` that the client has no call of its own for, such as the
-   * isolated margin calls: `build` makes it from the key's call, and the result of `kind` it writes
-   * in the view is its answer. It goes through the client's own path for such calls, so the key is
-   * lent, swapped and quarantined as for any other. Throws when it never ran, and with
-   * `TransactionFailed` when the program refused it.
+   * Puts `marketId` in isolated margin when `isolated`, else back in cross, with the client's own
+   * call. Throws when it never ran, and with `TransactionFailed` when the program refused it.
    */
-  keyedCall(
-    kind: number,
-    marketId: number,
-    build: (call: OrderKeyCall) => TransactionInstruction,
-  ): Promise<OrderResult> {
-    return this.run(async (client) => {
-      const keyed = (client as unknown as KeyedClient).keyed.bind(client);
-      return this.exitResultOf(
-        keyed(kind, marketId, build, false),
-        `the call of result kind ${kind}`,
-      );
-    });
+  setMarginMode(marketId: number, isolated: boolean): Promise<OrderResult> {
+    return this.run((client) =>
+      this.exitResultOf(
+        client.setMarginMode(marketId, isolated),
+        `the margin mode switch on market ${marketId}`,
+      ),
+    );
+  }
+
+  /**
+   * Moves `amount` from collateral into the isolated bucket of `marketId`, or out of it when
+   * negative, with the client's own call: the result's `filled` is the bucket's cash after it.
+   * Throws as `setMarginMode` does.
+   */
+  moveIsolated(marketId: number, amount: bigint): Promise<OrderResult> {
+    return this.run((client) =>
+      this.exitResultOf(
+        client.moveIsolated(marketId, amount),
+        `the move of isolated margin on market ${marketId}`,
+      ),
+    );
+  }
+
+  /**
+   * Sends `instructions` on Solana, `payer` paying the fee and the owner signing beside it, and
+   * waits until they are confirmed. Throws when they fail or are not confirmed in time.
+   */
+  async sendOnSolana(
+    solana: Connection,
+    instructions: TransactionInstruction[],
+    payer: Keypair,
+  ): Promise<void> {
+    await sendAndConfirm(solana, instructions, payer, [this.owner]);
   }
 
   /**

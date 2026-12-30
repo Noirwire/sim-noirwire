@@ -1,13 +1,12 @@
 import { Keypair, type Connection, type TransactionInstruction } from "@solana/web3.js";
 import {
   InstructionsV4,
-  MarginInstructionsV4,
   OrderKeyManager,
   POOL_PAGE_NUMBERS,
+  RESULT_MARGIN_MODE,
   RESULT_MOVE_ISOLATED,
   TransactionFailed,
   VaultInstructionsV4,
-  type OrderKeyCall,
   type OrderResult,
 } from "@noirwire/orderbook";
 import { describe, expect, it } from "vitest";
@@ -26,16 +25,6 @@ const token = { mint: Keypair.generate().publicKey, custodyNonce: 11n };
 const tokenRef = { mint: token.mint.toBase58(), custodyNonce: "11" };
 const COLLATERAL = { collateral: true } as const;
 
-const call: OrderKeyCall = {
-  orderKey: Keypair.generate().publicKey,
-  owner: owner.publicKey,
-  expiresAt: 100n,
-  replacement: Keypair.generate().publicKey,
-  clientOrderId: 7n,
-  marketId: 9,
-  riskMarkets: [0, 9],
-};
-
 const same = (built: TransactionInstruction, expected: TransactionInstruction) => {
   expect(built.data).toEqual(expected.data);
   expect(built.keys.map((key) => key.pubkey.toBase58())).toEqual(
@@ -51,7 +40,6 @@ const callsWith = (poolPages: number[] | undefined): OwnSeatCalls => {
 
 describe("what a seat of its own signs with on the next layout", () => {
   const next = new InstructionsV4(PROGRAM_ID);
-  const margin = new MarginInstructionsV4(PROGRAM_ID);
   const vault = new VaultInstructionsV4(PROGRAM_ID);
 
   it("withdraws to the owner's wallet naming the principal once the pool is on", () => {
@@ -85,15 +73,6 @@ describe("what a seat of its own signs with on the next layout", () => {
     same(
       callsWith(undefined).depositFromWallet(owner.publicKey, wallet, token, 5n),
       next.deposit(owner.publicKey, wallet, token, owner.publicKey, COLLATERAL, 5n, false),
-    );
-  });
-
-  it("switches the margin mode and moves margin on an inline slot, the move valued against the risk pages", () => {
-    const calls = callsWith(POOL_PAGE_NUMBERS);
-    same(calls.setMarginMode(call, true), margin.setMarginMode({ ...call, poolPages: [] }, true));
-    same(
-      calls.moveIsolated(call, -40n),
-      margin.moveIsolated({ ...call, poolPages: [], riskPages: [0, 1] }, -40n),
     );
   });
 
@@ -160,34 +139,56 @@ const connectionAnswering = (err: unknown) => ({
   removeSignatureListener: async () => undefined,
 });
 
-describe("a seat's calls that the client has no call of its own for", () => {
-  it("sends a keyed call through the client's own path for them, and reads its result", async () => {
-    const sent: { kind: number; marketId: number; built: TransactionInstruction }[] = [];
-    const calls = callsWith(undefined);
+describe("an isolated trader's margin calls, through the client's own calls for them", () => {
+  it("switches the market's margin mode with the client's call", async () => {
+    const asked: { marketId: number; isolated: boolean }[] = [];
     const trader = traderWith({
-      keyed: async (
-        kind: number,
-        marketId: number,
-        build: (keyCall: OrderKeyCall) => TransactionInstruction,
-      ) => {
-        sent.push({ kind, marketId, built: build(call) });
+      setMarginMode: async (marketId: number, isolated: boolean) => {
+        asked.push({ marketId, isolated });
+        return result({ kind: RESULT_MARGIN_MODE, filled: isolated ? 1n : 0n });
+      },
+    });
+    const isolated = new NextLayoutIsolated(trader, callsWith(undefined), 9);
+
+    expect(await isolated.setMode(true)).toEqual({ switched: true });
+    expect(await isolated.setMode(false)).toEqual({ switched: true });
+    expect(asked).toEqual([
+      { marketId: 9, isolated: true },
+      { marketId: 9, isolated: false },
+    ]);
+  });
+
+  it("moves margin with the client's call, and reads the bucket's cash from its result", async () => {
+    const asked: { marketId: number; amount: bigint }[] = [];
+    const trader = traderWith({
+      moveIsolated: async (marketId: number, amount: bigint) => {
+        asked.push({ marketId, amount });
         return result({ filled: BigInt.asUintN(64, -25n) });
       },
     });
 
-    const moved = await new NextLayoutIsolated(trader, calls, 9).move(-40n);
+    const moved = await new NextLayoutIsolated(trader, callsWith(undefined), 9).move(-40n);
 
     expect(moved).toEqual({ cash: -25n });
-    expect(sent.map(({ kind, marketId }) => ({ kind, marketId }))).toEqual([
-      { kind: RESULT_MOVE_ISOLATED, marketId: 9 },
-    ]);
-    same(sent[0]!.built, calls.moveIsolated(call, -40n));
+    expect(asked).toEqual([{ marketId: 9, amount: -40n }]);
+  });
+
+  it("names the program's refusal of a margin mode switch", async () => {
+    const trader = traderWith({
+      setMarginMode: async () => {
+        throw refusedWith(6235);
+      },
+    });
+
+    expect(await new NextLayoutIsolated(trader, callsWith(undefined), 9).setMode(true)).toEqual({
+      refused: "MarginModeLocked (6235)",
+    });
   });
 
   it("tells a move out above what the bucket allows from any other refusal", async () => {
     const codes = [6237, 6240];
     const trader = traderWith({
-      keyed: async () => {
+      moveIsolated: async () => {
         throw refusedWith(codes.shift()!);
       },
     });
@@ -202,7 +203,9 @@ describe("a seat's calls that the client has no call of its own for", () => {
       bucketShort: false,
     });
   });
+});
 
+describe("a seat's calls that the owner signs", () => {
   it("tells a withdrawal the profit wait holds back from any other refusal, and one that landed", async () => {
     const answers: unknown[] = [
       { InstructionError: [0, { Custom: 6311 }] },
@@ -216,6 +219,7 @@ describe("a seat's calls that the client has no call of its own for", () => {
       9,
       tokenRef,
       async () => undefined,
+      { solana: {} as Connection, payer: Keypair.generate(), validator: wallet },
     );
     const withdraw = async () => {
       Object.assign(trader, { client: { connection: connectionAnswering(answers.shift()) } });
