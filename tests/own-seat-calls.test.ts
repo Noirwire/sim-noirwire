@@ -34,7 +34,7 @@ const same = (built: TransactionInstruction, expected: TransactionInstruction) =
 
 const callsWith = (poolPages: number[] | undefined): OwnSeatCalls => {
   const calls = new OwnSeatCalls(PROGRAM_ID);
-  calls.pages([0, 1], poolPages, []);
+  calls.pages([0, 1], poolPages, [], []);
   return calls;
 };
 

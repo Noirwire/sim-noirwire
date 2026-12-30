@@ -1341,15 +1341,17 @@ export class ProgramTrader {
   }
 
   /**
-   * Sends `instructions` on Solana, `payer` paying the fee and the owner signing beside it, and
-   * waits until they are confirmed. Throws when they fail or are not confirmed in time.
+   * Sends `instructions` on Solana, `payer` paying the fee, the owner signing beside it only when
+   * `signers` lists it, and waits until they are confirmed. Throws when they fail or are not
+   * confirmed in time.
    */
   async sendOnSolana(
     solana: Connection,
-    instructions: TransactionInstruction[],
+    { instructions, signers }: { instructions: TransactionInstruction[]; signers: PublicKey[] },
     payer: Keypair,
   ): Promise<void> {
-    await sendAndConfirm(solana, instructions, payer, [this.owner]);
+    const ownerSigns = signers.some((signer) => signer.equals(this.owner.publicKey));
+    await sendAndConfirm(solana, instructions, payer, ownerSigns ? [this.owner] : []);
   }
 
   /**

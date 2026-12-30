@@ -73,7 +73,7 @@ const same = (built: TransactionInstruction, expected: TransactionInstruction) =
 
 describe("what an exit trader signs with on the next layout", () => {
   const calls = new ExitTraderCalls(PROGRAM_ID);
-  calls.pages([0, 1], undefined, [9]);
+  calls.pages([0, 1], undefined, [9], [0, 9]);
   const valued = { ...call, riskPages: [0, 1], poolPages: undefined, withExt: true };
   const next = new InstructionsV4(PROGRAM_ID);
 
@@ -90,6 +90,15 @@ describe("what an exit trader signs with on the next layout", () => {
 
   it("cancels one exit by its handle", () => {
     same(calls.cancelTrigger(call, 4_294_967_298), next.cancelTrigger(valued, 4_294_967_298n));
+  });
+
+  it("names a spot market's own risk page alone on an order there", () => {
+    const spot = new ExitTraderCalls(PROGRAM_ID);
+    spot.pages([0], undefined, [], [0, 1]);
+    same(
+      spot.placeOrder(call, order),
+      next.placeOrder({ ...call, riskPages: [1], poolPages: undefined, withExt: false }, order),
+    );
   });
 });
 

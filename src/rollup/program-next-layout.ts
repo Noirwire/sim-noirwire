@@ -143,6 +143,7 @@ export class NextLayoutCalls extends Instructions {
   protected riskPages: number[] = [];
   protected poolPages: number[] | undefined;
   private extended: number[] = [];
+  private perps: readonly number[] = [];
 
   constructor(programId: PublicKey) {
     super(programId);
@@ -154,18 +155,27 @@ export class NextLayoutCalls extends Instructions {
     return this.next.next;
   }
 
-  /** The pages the exchange's calls are valued against, and the markets with an extension, as the root record lists them. */
-  pages(riskPages: number[], poolPages: number[] | undefined, extended: number[]): void {
+  /** The pages the exchange's calls are valued against, the markets with an extension and the perpetual markets, as the root record lists them. */
+  pages(
+    riskPages: number[],
+    poolPages: number[] | undefined,
+    extended: number[],
+    perps: readonly number[],
+  ): void {
     this.riskPages = riskPages;
     this.poolPages = poolPages;
     this.extended = extended;
+    this.perps = perps;
   }
 
-  /** `call` valued against the risk pages of every perpetual market, with the pool and the market's extension. */
+  /**
+   * `call` valued against the risk pages of every perpetual market, or on a spot market against
+   * the page of its own row alone, with the pool and the market's extension.
+   */
   protected valued(call: OrderKeyCall): PlaceOrderV4Call {
     return {
       ...call,
-      riskPages: this.riskPages,
+      riskPages: this.perps.includes(call.marketId) ? this.riskPages : riskPagesOf([call.marketId]),
       poolPages: this.poolPages,
       withExt: this.extended.includes(call.marketId),
     };
@@ -334,6 +344,7 @@ const rowsOf = async (
     riskPages,
     root.homePages > 0 ? POOL_PAGE_NUMBERS : undefined,
     marketsWithExt(rootData),
+    perpIdsOf(root),
   );
   const rows = new Map<number, RiskRow>();
   for (const marketId of new Set([...marketIds, ...perpIdsOf(root)])) {
@@ -954,7 +965,7 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
 
   /**
    * On public custody, sends the SDK's transaction that makes the owner's balance on Solana and
-   * delegates it to the rollup, the faucet paying and the owner signing. On sealed custody only
+   * delegates it to the rollup, the faucet paying and signing alone. On sealed custody only
    * the first deposit's own move from Solana makes it, so nothing is sent here.
    */
   async makeWallet(): Promise<WalletMade> {
@@ -973,7 +984,7 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
     const step = rollupBalanceStep(Boolean(onSolana), delegatedTo(record ?? null), validator);
     if (step === "wait") return { waits: DELEGATED_BALANCE_WAIT };
     const made = rollupBalanceTransaction(step, { payer: payer.publicKey, owner, mint, validator });
-    await this.trader.sendOnSolana(solana, made.instructions, payer);
+    await this.trader.sendOnSolana(solana, made, payer);
     return { made: true };
   }
 

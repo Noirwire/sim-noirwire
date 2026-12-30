@@ -96,7 +96,7 @@ beforeEach(() => {
 });
 
 describe("making the owner's token account in the rollup for a withdrawal", () => {
-  it("builds the SDK's transaction that makes it, the faucet paying and the owner signing", async () => {
+  it("builds the SDK's transaction that makes it, the faucet paying and signing alone", async () => {
     const solana = solanaHolding(new Map());
 
     expect(await withdrawalsOn(solana.connection).makeWallet()).toEqual({ made: true });
@@ -105,9 +105,9 @@ describe("making the owner's token account in the rollup for a withdrawal", () =
     expect(solana.handed).toHaveLength(1);
     const built = Transaction.from(solana.handed[0]!);
     expect(built.feePayer?.toBase58()).toBe(faucet.publicKey.toBase58());
-    expect(built.signatures.map(({ publicKey }) => publicKey.toBase58()).sort()).toEqual(
-      [faucet.publicKey.toBase58(), owner.publicKey.toBase58()].sort(),
-    );
+    expect(built.signatures.map(({ publicKey }) => publicKey.toBase58())).toEqual([
+      faucet.publicKey.toBase58(),
+    ]);
     expect(built.verifySignatures()).toBe(true);
     const expected = rollupBalanceTransaction("create", accounts).instructions;
     expect(
@@ -119,6 +119,22 @@ describe("making the owner's token account in the rollup for a withdrawal", () =
     ).toEqual(
       expected.map(({ programId, keys, data }) => [programId.toBase58(), keysOf(keys), data]),
     );
+  });
+
+  it("delegates a balance that exists on Solana, the faucet the only signer", async () => {
+    const solana = solanaHolding(
+      new Map([[BALANCE.toBase58(), anAccount(Keypair.generate().publicKey, Buffer.alloc(0))]]),
+    );
+
+    expect(await withdrawalsOn(solana.connection).makeWallet()).toEqual({ made: true });
+
+    expect(solana.handed).toHaveLength(1);
+    const built = Transaction.from(solana.handed[0]!);
+    expect(built.signatures.map(({ publicKey }) => publicKey.toBase58())).toEqual([
+      faucet.publicKey.toBase58(),
+    ]);
+    expect(built.verifySignatures()).toBe(true);
+    expect(built.instructions.map(({ data }) => data)).toEqual([delegation.data]);
   });
 
   it("sends nothing and waits for the rollup to show a balance already delegated to it", async () => {
