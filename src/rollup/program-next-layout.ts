@@ -986,11 +986,9 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
   async read(): Promise<WithdrawerReading> {
     const rows = await rowsOf(this.trader, [this.marketId], this.calls);
     const nowSeconds = await this.trader.clockSeconds();
-    const exchange = await this.trader.account(this.calls.addresses.exchange);
     const data = await syncedView(this.trader, this.calls, this.marketId);
     const held = heldOn(data, this.marketId);
     const wallet = await this.trader.account(this.wallet);
-    const paused = !exchange || decodeExchange(exchange).paused;
     return {
       collateral: decodeView(data).snapshot.seat.collateral,
       base: held?.base ?? 0n,
@@ -999,7 +997,7 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
         wallet && wallet.length >= TOKEN_ACCOUNT_AMOUNT_AT + 8
           ? wallet.readBigUInt64LE(TOKEN_ACCOUNT_AMOUNT_AT)
           : null,
-      profitWaits: paused ? false : await this.profitWaits(profitWaitAt(rows, nowSeconds), data),
+      profitWaits: await this.profitWaits(profitWaitAt(rows, nowSeconds), data),
     };
   }
 

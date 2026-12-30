@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 /**
  * The risk rows the stand-in rollup holds, by market id, over a row of a crypto market that is
  * settled and may act; the root record's gates, the stamp of the page both markets are on, the
- * seat its view records and the sidecar's bytes, null while the sidecar cannot be read.
+ * seat its view records and the sidecar's bytes, null while the sidecar cannot be read; whether
+ * the exchange is paused, and whether its account can be read.
  */
 const { NOW, MARKET, OTHER, rows, chain } = vi.hoisted(() => ({
   NOW: 1_000_000,
@@ -17,6 +18,8 @@ const { NOW, MARKET, OTHER, rows, chain } = vi.hoisted(() => ({
     seat: null as number | null,
     collateral: 1_000n,
     sidecar: null as Buffer | null,
+    paused: false,
+    exchangeReadable: true,
   },
 }));
 
@@ -57,7 +60,7 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
     }),
     marketsWithExt: () => [],
     lossSettingsOf: () => ({ profitWait: 3_600, deadAfter: 3_600 }),
-    decodeExchange: () => ({ paused: false }),
+    decodeExchange: () => ({ paused: chain.paused }),
     decodeView: () => ({
       seat: chain.seat ?? actual.NO_SEAT,
       seatRecorded: chain.seat !== null,
@@ -86,12 +89,16 @@ import type { ProgramTrader } from "../src/rollup/program.js";
 const PROGRAM_ID = Keypair.generate().publicKey;
 const TOKEN = { mint: Keypair.generate().publicKey.toBase58(), custodyNonce: "7" };
 const SIDECAR = new OwnSeatCalls(PROGRAM_ID).nextAddresses.sidecar;
+const EXCHANGE = new OwnSeatCalls(PROGRAM_ID).addresses.exchange;
 
-/** A withdrawer's seat on the stand-in rollup: every account reads, the sidecar as `chain` holds it, and every sync runs. */
+/** A withdrawer's seat on the stand-in rollup: every account reads, the sidecar and the exchange as `chain` holds them, and every sync runs. */
 const seat = {
   address: Keypair.generate().publicKey.toBase58(),
-  account: async (address: PublicKey) =>
-    address.equals(SIDECAR) ? chain.sidecar : Buffer.alloc(8),
+  account: async (address: PublicKey) => {
+    if (address.equals(SIDECAR)) return chain.sidecar;
+    if (address.equals(EXCHANGE)) return chain.exchangeReadable ? Buffer.alloc(8) : null;
+    return Buffer.alloc(8);
+  },
   clockSeconds: async () => NOW,
   sync: async () => true,
 } as unknown as ProgramTrader;
@@ -115,7 +122,19 @@ beforeEach(() => {
   chain.seat = null;
   chain.collateral = 1_000n;
   chain.sidecar = null;
+  chain.paused = false;
+  chain.exchangeReadable = true;
 });
+
+/** The exchange paused, and its account unreadable: neither turns the program's withdrawal holds off. */
+const PAUSE_STATES: Record<string, () => void> = {
+  "the exchange is paused": () => {
+    chain.paused = true;
+  },
+  "the exchange account cannot be read": () => {
+    chain.exchangeReadable = false;
+  },
+};
 
 describe("the profit wait as a withdrawer reads it", () => {
   it("does not wait on an exchange whose markets are settled and may act", async () => {
@@ -147,6 +166,17 @@ describe("the profit wait as a withdrawer reads it", () => {
     rows.byMarket.set(OTHER, { owing: 1, publishTime: BigInt(NOW - 30) });
 
     expect(await profitWaits()).toBe(false);
+  });
+
+  it("still waits while the exchange is paused or its account cannot be read", async () => {
+    for (const [state, arrange] of Object.entries(PAUSE_STATES)) {
+      chain.paused = false;
+      chain.exchangeReadable = true;
+      arrange();
+      rows.byMarket.set(OTHER, { debtWaits: 1 });
+
+      expect(await profitWaits(), state).toBe(true);
+    }
   });
 
   it("does not take a mark that is not fresh as a wait while no debt is owed on it", async () => {
@@ -240,6 +270,41 @@ describe("the group wait as a withdrawer reads it", () => {
     chain.seat = null;
     chain.sidecar = sidecarOf(CRYPTO_BIT);
     expect(await profitWaits(), "the view records no seat").toBeNull();
+  });
+
+  it("reads the group wait as it is while the exchange is paused or its account cannot be read", async () => {
+    for (const [state, arrange] of Object.entries(PAUSE_STATES)) {
+      /** A flat seat with 110 of collateral on 100 paid in, after a crypto incident, as `bind` sets it. */
+      const readWith = async (bind: () => void): Promise<boolean | null> => {
+        rows.byMarket = new Map();
+        chain.paused = false;
+        chain.exchangeReadable = true;
+        afterACryptoIncident();
+        chain.seat = SEAT;
+        chain.collateral = 110n;
+        bind();
+        arrange();
+        return profitWaits();
+      };
+
+      const freshStamp = await readWith(() => {
+        chain.wideAt = NOW - 100;
+        chain.sidecar = sidecarOf(STOCKS_BIT, 100);
+      });
+      expect(freshStamp, `${state}, a page stamped 100 seconds ago`).toBe(true);
+      const waitingGroup = await readWith(() => {
+        chain.sidecar = sidecarOf(CRYPTO_BIT, 100);
+      });
+      expect(waitingGroup, `${state}, a seat bound to the waiting group`).toBe(true);
+      const otherGroup = await readWith(() => {
+        chain.sidecar = sidecarOf(STOCKS_BIT, 100);
+      });
+      expect(otherGroup, `${state}, a seat bound to another group`).toBe(false);
+      const sealed = await readWith(() => {
+        chain.sidecar = null;
+      });
+      expect(sealed, `${state}, the sidecar sealed`).toBeNull();
+    }
   });
 
   it("does not wait once every group's wait has passed, without the seat's bits", async () => {
