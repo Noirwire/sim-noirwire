@@ -21,8 +21,11 @@ export interface WithdrawerReading {
   quote: bigint;
   /** What the owner's token account holds; null while it has none, so a withdrawal has nowhere to land. */
   wallet: bigint | null;
-  /** The profit wait holds withdrawals back now, and still will when a call sent now runs. */
-  profitWaits: boolean;
+  /**
+   * The profit wait holds withdrawals back now, and still will when a call sent now runs; null when
+   * that cannot be told, as while only a group's wait runs and the seat's wait bits cannot be read.
+   */
+  profitWaits: boolean | null;
 }
 
 export type Deposited = { landed: true } | { refused: string };
@@ -260,9 +263,9 @@ export class Withdrawer {
     if (this.ledger !== null) this.ledger += flowOf(placed, side);
   }
 
-  /** What the profit wait lets out now: the principal, or collateral when that is less; null when it does not wait or the principal is unknown. */
+  /** What the profit wait lets out now: the principal, or collateral when that is less; null when it is not known to wait or the principal is unknown. */
   private heldBack(reading: WithdrawerReading): bigint | null {
-    if (!reading.profitWaits || this.principal === null) return null;
+    if (reading.profitWaits !== true || this.principal === null) return null;
     return minBigInt(this.principal, maxBigInt(reading.collateral, 0n));
   }
 

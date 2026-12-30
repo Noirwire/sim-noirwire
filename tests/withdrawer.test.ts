@@ -202,6 +202,19 @@ describe("the withdrawer's cycle", () => {
     expect(counts.profitWaitPassed).toBeGreaterThan(0);
   });
 
+  it("neither checks nor counts a withdrawal against the profit wait while it cannot tell whether it waits", async () => {
+    const chain = new FakeWithdrawerChain();
+    chain.tamper = (reading) => ({ ...reading, profitWaits: null });
+    const { withdrawer, counts, lines } = withdrawerOn(chain);
+
+    await run(withdrawer, chain, 120, waitsAtTimes(chain));
+
+    expect(failuresIn(lines)).toBe("");
+    expect(counts.withdrawn).toBeGreaterThan(0);
+    expect(counts.profitWaitRefused).toBe(0);
+    expect(counts.profitWaitPassed).toBe(0);
+  });
+
   it("tops up from the faucet when its wallet and its collateral run low", async () => {
     const chain = new FakeWithdrawerChain();
     chain.collateral = 0n;

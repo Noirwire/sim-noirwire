@@ -15,9 +15,11 @@ import {
   CORE4,
   EXCHANGE_LAYOUT_NEXT,
   GROUP_CAPS,
+  GROUP_WAIT,
   ISOLATED_MARGIN,
   Instructions,
   InstructionsV4,
+  MARKET_KIND,
   MARKET_STATUS,
   MIN_PROFIT_WAIT,
   NEW_CLAIMS,
@@ -28,6 +30,8 @@ import {
   SESSION,
   SHARED_BUDGET,
   SIDE,
+  SIDECAR_PREFIX_LEN,
+  SIDECAR_ROW_LEN,
   SIZING,
   TransactionFailed,
   VAULT,
@@ -42,6 +46,7 @@ import {
   decodeVault,
   decodeView,
   doorAdmits,
+  groupOf,
   isIsolated,
   isolatedMaskAt,
   lossSettingsOf,
@@ -318,6 +323,8 @@ interface Rows {
   root: Root4;
   rootData: Uint8Array;
   rows: Map<number, RiskRow>;
+  /** The stamp of the page each row is on (`RiskPage.wideAt`), by market id. */
+  wideAt: Map<number, number>;
 }
 
 /**
@@ -347,12 +354,15 @@ const rowsOf = async (
     perpIdsOf(root),
   );
   const rows = new Map<number, RiskRow>();
+  const wideAt = new Map<number, number>();
   for (const marketId of new Set([...marketIds, ...perpIdsOf(root)])) {
     const page = pages.find((entry) => entry.page === Math.floor(marketId / RISK_ROWS_PER_PAGE));
-    if (page && page.rows[marketId % RISK_ROWS_PER_PAGE])
+    if (page && page.rows[marketId % RISK_ROWS_PER_PAGE]) {
       rows.set(marketId, riskRowOf(page, marketId));
+      wideAt.set(marketId, page.wideAt);
+    }
   }
-  return { root, rootData, rows };
+  return { root, rootData, rows, wideAt };
 };
 
 /** A market's public settings, read now through `trader`. */
@@ -777,31 +787,82 @@ const mayAct = (row: RiskRow, nowSeconds: number): boolean => {
 };
 
 /**
- * Whether the profit wait holds back a withdrawal above the principal now, and still will a minute
- * from now, as the root record and the perpetual markets' rows show it: while any market records a
- * shortfall, a perpetual market's incident is open, its price source unhealthy or a debt on it waits
- * for the market, or it owes a debt while its mark may not act, and until the wait has passed since
- * the last one settled.
+ * What the profit wait holds back now, and still will a minute from now: a withdrawal above the
+ * principal from every seat (`wide`), or from a seat bound to a group of `waiting`, bit `g` for
+ * group `g`.
  */
-const profitWaitsAt = (rows: Rows, nowSeconds: number): boolean => {
-  if (!gatesOpen(rows.root, PROFIT_WAIT | GROUP_CAPS | SIZING)) return false;
+interface ProfitWaitScope {
+  wide: boolean;
+  waiting: number;
+}
+
+const NO_PROFIT_WAIT: ProfitWaitScope = { wide: false, waiting: 0 };
+
+/** Where a seat's row of the sidecar keeps its flags, and the flag bit its wait bits start at. */
+const SIDECAR_FLAGS_AT = 122;
+const WAIT_BITS_SHIFT = 5;
+
+/** Seat `seat`'s wait bits, bit `g` for group `g`, in sidecar bytes `data`; null where they hold no row for it. */
+const waitBitsOf = (data: Uint8Array, seat: number): number | null => {
+  const flags = data[SIDECAR_PREFIX_LEN + seat * SIDECAR_ROW_LEN + SIDECAR_FLAGS_AT];
+  return flags === undefined ? null : flags >> WAIT_BITS_SHIFT;
+};
+
+/** Whether the market of `row` is unsettled at `nowSeconds`: its incident open, a shortfall or a debt that waits recorded on it, or a debt owed while its mark may not act. */
+const unsettledAt = (row: RiskRow, nowSeconds: number): boolean =>
+  row.incidentOpen !== 0 ||
+  row.uncoveredShortfall > 0n ||
+  row.debtWaits !== 0 ||
+  (row.owing !== 0 && !mayAct(row, nowSeconds));
+
+/** Whether a wait of `wait` seconds from `since` still runs a minute after `nowSeconds`. */
+const waitsFrom = (since: bigint, nowSeconds: number, wait: bigint): boolean =>
+  BigInt(nowSeconds + PROFIT_WAIT_MARGIN_SECONDS) < since + wait;
+
+/**
+ * The exchange-wide wait: every seat waits while any market records a shortfall or a perpetual
+ * market is unsettled or its price source unhealthy, and until the wait has passed since the last
+ * one settled.
+ */
+const exchangeWaitAt = (rows: Rows, nowSeconds: number, wait: bigint): boolean => {
   const perps = perpIdsOf(rows.root).flatMap((id) => {
     const row = rows.rows.get(id);
     return row ? [row] : [];
   });
   const unsettled =
     [...rows.rows.values()].some((row) => row.uncoveredShortfall > 0n) ||
-    perps.some(
-      (row) =>
-        row.incidentOpen !== 0 ||
-        row.oracleHealth !== ORACLE_HEALTH.healthy ||
-        row.debtWaits !== 0 ||
-        (row.owing !== 0 && !mayAct(row, nowSeconds)),
-    );
+    perps.some((row) => unsettledAt(row, nowSeconds) || row.oracleHealth !== ORACLE_HEALTH.healthy);
   if (unsettled) return true;
   const lastSettled = perps.reduce((latest, row) => maxBigInt(latest, row.settledAt), 0n);
+  return waitsFrom(lastSettled, nowSeconds, wait);
+};
+
+/**
+ * The group wait, while `GROUP_WAIT` is open: every seat waits while a perpetual market is
+ * unsettled, and until the wait has passed since its page's stamp; a group waits while one of its
+ * perpetual markets is unsettled, and until the wait has passed since that market last settled.
+ */
+const groupWaitAt = (rows: Rows, nowSeconds: number, wait: bigint): ProfitWaitScope => {
+  const scope = { ...NO_PROFIT_WAIT };
+  for (const id of perpIdsOf(rows.root)) {
+    const row = rows.rows.get(id);
+    if (!row || row.kind !== MARKET_KIND.perp) continue;
+    const unsettled = unsettledAt(row, nowSeconds);
+    const stamp = BigInt(rows.wideAt.get(id) ?? 0);
+    scope.wide ||= unsettled || waitsFrom(stamp, nowSeconds, wait);
+    if (unsettled || waitsFrom(row.settledAt, nowSeconds, wait)) {
+      scope.waiting |= 1 << groupOf(row.assetClass);
+    }
+  }
+  return scope;
+};
+
+/** What the profit wait holds back, as the root record and the perpetual markets' rows show it. */
+const profitWaitAt = (rows: Rows, nowSeconds: number): ProfitWaitScope => {
+  if (!gatesOpen(rows.root, PROFIT_WAIT | GROUP_CAPS | SIZING)) return NO_PROFIT_WAIT;
   const wait = BigInt(Math.max(lossSettingsOf(rows.rootData).profitWait, MIN_PROFIT_WAIT));
-  return BigInt(nowSeconds + PROFIT_WAIT_MARGIN_SECONDS) < lastSettled + wait;
+  if (gatesOpen(rows.root, GROUP_WAIT)) return groupWaitAt(rows, nowSeconds, wait);
+  return { wide: exchangeWaitAt(rows, nowSeconds, wait), waiting: 0 };
 };
 
 /** One market of an isolated trader's seat on the next layout. */
@@ -938,8 +999,23 @@ export class NextLayoutWithdrawals implements WithdrawerChain {
         wallet && wallet.length >= TOKEN_ACCOUNT_AMOUNT_AT + 8
           ? wallet.readBigUInt64LE(TOKEN_ACCOUNT_AMOUNT_AT)
           : null,
-      profitWaits: !paused && profitWaitsAt(rows, nowSeconds),
+      profitWaits: paused ? false : await this.profitWaits(profitWaitAt(rows, nowSeconds), data),
     };
+  }
+
+  /** Whether `scope` holds the seat of view bytes `view` back; null while only groups wait and its wait bits cannot be read. */
+  private async profitWaits(scope: ProfitWaitScope, view: Uint8Array): Promise<boolean | null> {
+    if (scope.wide || scope.waiting === 0) return scope.wide;
+    const bits = await this.waitBits(view);
+    return bits === null ? null : (bits & scope.waiting) !== 0;
+  }
+
+  /** The wait bits of the seat of view bytes `view`; null when the view records no seat or the sidecar cannot be read here, as a sealed one cannot. */
+  private async waitBits(view: Uint8Array): Promise<number | null> {
+    const { seat, seatRecorded } = decodeView(view);
+    if (!seatRecorded) return null;
+    const sidecar = await this.trader.account(this.calls.nextAddresses.sidecar);
+    return sidecar === null ? null : waitBitsOf(sidecar, seat);
   }
 
   /**

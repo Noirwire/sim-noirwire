@@ -1,17 +1,30 @@
-import { Keypair, type Connection } from "@solana/web3.js";
+import { Keypair, type Connection, type PublicKey } from "@solana/web3.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-/** The risk rows the stand-in rollup holds, by market id, over a row that is settled and may act. */
-const { NOW, MARKET, OTHER, rows } = vi.hoisted(() => ({
+/**
+ * The risk rows the stand-in rollup holds, by market id, over a row of a crypto market that is
+ * settled and may act; the root record's gates, the stamp of the page both markets are on, the
+ * seat its view records and the sidecar's bytes, null while the sidecar cannot be read.
+ */
+const { NOW, MARKET, OTHER, rows, chain } = vi.hoisted(() => ({
   NOW: 1_000_000,
   MARKET: 9,
   OTHER: 10,
   rows: { byMarket: new Map<number, Record<string, unknown>>() },
+  chain: {
+    gates: 0,
+    wideAt: 0,
+    seat: null as number | null,
+    collateral: 1_000n,
+    sidecar: null as Buffer | null,
+  },
 }));
 
 vi.mock("@noirwire/orderbook", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@noirwire/orderbook")>();
   const settled = {
+    kind: actual.MARKET_KIND.perp,
+    assetClass: actual.ASSET_CLASS.crypto,
     mark: 150n,
     publishTime: BigInt(NOW - 3),
     maxPriceAge: 30,
@@ -31,37 +44,59 @@ vi.mock("@noirwire/orderbook", async (importOriginal) => {
     decodeRoot4: () => ({
       perpMask: (1n << BigInt(MARKET)) | (1n << BigInt(OTHER)),
       homePages: 0,
-      gates: actual.PROFIT_WAIT | actual.GROUP_CAPS | actual.SIZING,
+      gates: chain.gates,
     }),
-    decodeRiskPage: () => ({ page: 1, rows: Array.from({ length: 8 }, () => ({})) }),
+    decodeRiskPage: () => ({
+      page: 1,
+      wideAt: chain.wideAt,
+      rows: Array.from({ length: 8 }, () => ({})),
+    }),
     riskRowOf: (_page: unknown, marketId: number) => ({
       ...settled,
       ...rows.byMarket.get(marketId),
     }),
     marketsWithExt: () => [],
-    lossSettingsOf: () => ({ profitWait: 0, deadAfter: 3_600 }),
+    lossSettingsOf: () => ({ profitWait: 3_600, deadAfter: 3_600 }),
     decodeExchange: () => ({ paused: false }),
-    decodeView: () => ({ snapshot: { seat: { collateral: 1_000n, positions: [] } } }),
+    decodeView: () => ({
+      seat: chain.seat ?? actual.NO_SEAT,
+      seatRecorded: chain.seat !== null,
+      snapshot: { seat: { collateral: chain.collateral, positions: [] } },
+    }),
     viewOverflow: () => ({ overflowCount: 0, position: null }),
   };
 });
 
-import { MARKET_STATUS, ORACLE_HEALTH, SESSION } from "@noirwire/orderbook";
+import {
+  ASSET_CLASS,
+  GROUP_CAPS,
+  GROUP_WAIT,
+  MARKET_STATUS,
+  ORACLE_HEALTH,
+  PROFIT_WAIT,
+  SESSION,
+  SIDECAR_PREFIX_LEN,
+  SIDECAR_ROW_LEN,
+  SIZING,
+  principalOf,
+} from "@noirwire/orderbook";
 import { NextLayoutWithdrawals, OwnSeatCalls } from "../src/rollup/program-next-layout.js";
 import type { ProgramTrader } from "../src/rollup/program.js";
 
 const PROGRAM_ID = Keypair.generate().publicKey;
 const TOKEN = { mint: Keypair.generate().publicKey.toBase58(), custodyNonce: "7" };
+const SIDECAR = new OwnSeatCalls(PROGRAM_ID).nextAddresses.sidecar;
 
-/** A withdrawer's seat on the stand-in rollup: every account reads, and every sync runs. */
+/** A withdrawer's seat on the stand-in rollup: every account reads, the sidecar as `chain` holds it, and every sync runs. */
 const seat = {
   address: Keypair.generate().publicKey.toBase58(),
-  account: async () => Buffer.alloc(8),
+  account: async (address: PublicKey) =>
+    address.equals(SIDECAR) ? chain.sidecar : Buffer.alloc(8),
   clockSeconds: async () => NOW,
   sync: async () => true,
 } as unknown as ProgramTrader;
 
-const profitWaits = async (): Promise<boolean> => {
+const profitWaits = async (): Promise<boolean | null> => {
   const withdrawals = new NextLayoutWithdrawals(
     seat,
     new OwnSeatCalls(PROGRAM_ID),
@@ -75,6 +110,11 @@ const profitWaits = async (): Promise<boolean> => {
 
 beforeEach(() => {
   rows.byMarket = new Map();
+  chain.gates = PROFIT_WAIT | GROUP_CAPS | SIZING;
+  chain.wideAt = 0;
+  chain.seat = null;
+  chain.collateral = 1_000n;
+  chain.sidecar = null;
 });
 
 describe("the profit wait as a withdrawer reads it", () => {
@@ -114,6 +154,98 @@ describe("the profit wait as a withdrawer reads it", () => {
       publishTime: BigInt(NOW - 31),
       oracleHealth: ORACLE_HEALTH.healthy,
     });
+
+    expect(await profitWaits()).toBe(false);
+  });
+});
+
+describe("the group wait as a withdrawer reads it", () => {
+  const SEAT = 3;
+  const CRYPTO_BIT = 1 << 0;
+  const STOCKS_BIT = 1 << 1;
+  /** Where the program keeps a seat's principal and its flags in its sidecar row: the wait bits are flag bits 5 to 7, bit `5 + g` for group `g`. */
+  const PRINCIPAL_AT = 116;
+  const FLAGS_AT = 122;
+  const WAIT_BITS_SHIFT = 5;
+
+  /** The sidecar with seat `SEAT`'s row holding `principal` and the wait bits `bits`. */
+  const sidecarOf = (bits: number, principal = 100): Buffer => {
+    const data = Buffer.alloc(SIDECAR_PREFIX_LEN + (SEAT + 1) * SIDECAR_ROW_LEN);
+    const row = SIDECAR_PREFIX_LEN + SEAT * SIDECAR_ROW_LEN;
+    data.writeUInt32LE(principal, row + PRINCIPAL_AT);
+    data[row + FLAGS_AT] = bits << WAIT_BITS_SHIFT;
+    return data;
+  };
+
+  /**
+   * Bit 15 open with every gate it needs, a crypto market whose price incident ended 100 seconds
+   * ago with no debt or shortfall left, and a stock market that has not settled lately. Every row
+   * is healthy and no page is stamped.
+   */
+  const afterACryptoIncident = (): void => {
+    chain.gates = GROUP_WAIT | PROFIT_WAIT | GROUP_CAPS | SIZING;
+    chain.wideAt = 0;
+    rows.byMarket.set(MARKET, { settledAt: BigInt(NOW - 100) });
+    rows.byMarket.set(OTHER, { assetClass: ASSET_CLASS.stock });
+  };
+
+  it("lets a flat seat bound only to the stock group take more than its principal out after a crypto incident", async () => {
+    afterACryptoIncident();
+    chain.seat = SEAT;
+    chain.collateral = 110n;
+    chain.sidecar = sidecarOf(STOCKS_BIT, 100);
+    expect(principalOf(chain.sidecar, SEAT)).toBe(100n);
+
+    expect(await profitWaits()).toBe(false);
+  });
+
+  it("holds a seat bound to the group whose wait runs", async () => {
+    afterACryptoIncident();
+    chain.seat = SEAT;
+    chain.sidecar = sidecarOf(CRYPTO_BIT);
+
+    expect(await profitWaits()).toBe(true);
+  });
+
+  it("holds every seat while a page's stamp is inside the wait or a perpetual market is unsettled, without its bits", async () => {
+    const wide: Record<string, () => void> = {
+      "a stamp 100 seconds old": () => {
+        chain.wideAt = NOW - 100;
+      },
+      "a shortfall": () => {
+        rows.byMarket.set(OTHER, { assetClass: ASSET_CLASS.stock, uncoveredShortfall: 5n });
+      },
+      "an open incident": () => {
+        rows.byMarket.set(OTHER, { assetClass: ASSET_CLASS.stock, incidentOpen: 1 });
+      },
+      "a debt that waits on its market": () => {
+        rows.byMarket.set(OTHER, { assetClass: ASSET_CLASS.stock, debtWaits: 1 });
+      },
+    };
+    for (const [cause, arrange] of Object.entries(wide)) {
+      afterACryptoIncident();
+      arrange();
+
+      expect(await profitWaits(), cause).toBe(true);
+    }
+  });
+
+  it("cannot tell whether a group's wait holds the seat while its bits cannot be read", async () => {
+    afterACryptoIncident();
+
+    chain.seat = SEAT;
+    chain.sidecar = null;
+    expect(await profitWaits(), "the sidecar is sealed").toBeNull();
+
+    chain.seat = null;
+    chain.sidecar = sidecarOf(CRYPTO_BIT);
+    expect(await profitWaits(), "the view records no seat").toBeNull();
+  });
+
+  it("does not wait once every group's wait has passed, without the seat's bits", async () => {
+    chain.gates = GROUP_WAIT | PROFIT_WAIT | GROUP_CAPS | SIZING;
+    rows.byMarket.set(MARKET, { settledAt: BigInt(NOW - 3_600) });
+    chain.wideAt = NOW - 3_600;
 
     expect(await profitWaits()).toBe(false);
   });
