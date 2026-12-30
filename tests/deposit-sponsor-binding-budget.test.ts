@@ -17,6 +17,7 @@ import {
   MIN_ATOMS,
   PRICE,
   RENT_FEE_ATOMS,
+  VALIDATOR,
   assemble,
   deskFor,
   encoded,
@@ -399,11 +400,13 @@ describe("what the sponsor promised survives a restart", () => {
   ) => {
     const chain = new FakeSponsorChain();
     chain.sponsorAccount = usdcAccountOf(rig.sponsor.publicKey);
+    chain.validator = VALIDATOR;
     const ledger = new FileSponsorLedger(path, nowMs);
     return {
       ledger,
       desk: new DepositSponsorDesk({
         key: rig.sponsor,
+        validator: VALIDATOR,
         limits: {
           feeAtoms: FEE_ATOMS,
           rentFeeAtoms: RENT_FEE_ATOMS,

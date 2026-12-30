@@ -660,7 +660,7 @@ describe("what the sponsor checks on Solana before it signs", () => {
     expect(reads).toBe(1);
   });
 
-  it("simulates without checking signatures, and only ever reads", async () => {
+  it("simulates without checking signatures, and sends nothing but the making of a wallet's balance", async () => {
     const calls: unknown[] = [];
     const connection = {
       simulateTransaction: async (_transaction: unknown, config: unknown) => {
@@ -673,6 +673,8 @@ describe("what the sponsor checks on Solana before it signs", () => {
     expect(Object.keys(solanaSponsorChain(connection)).sort()).toEqual([
       "accountExists",
       "lamportsOf",
+      "makeRollupBalance",
+      "rollupBalanceOf",
       "simulate",
       "tokenBalance",
     ]);

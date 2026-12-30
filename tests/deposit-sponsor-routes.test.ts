@@ -134,6 +134,18 @@ describe("GET /v2/deposit/terms", () => {
   });
 });
 
+/** A deployment description as the order book's set-up writes it, with or without the rollup's validator. */
+const deploymentJson = (validator: string | undefined) =>
+  JSON.stringify({
+    network: "mainnet",
+    programId: Keypair.generate().publicKey.toBase58(),
+    gate: Keypair.generate().publicKey.toBase58(),
+    ...(validator ? { validator } : {}),
+    depositUrl: "https://rollup.example.test",
+    tokens: [],
+    markets: [],
+  });
+
 const configWith = (over: Partial<Config>): Config => {
   const folder = mkdtempSync(join(tmpdir(), "sponsor-start-"));
   const keyFile = join(folder, "sponsor.json");
@@ -144,6 +156,7 @@ const configWith = (over: Partial<Config>): Config => {
     SOLANA_RPC_URL: "https://rpc.example.test",
     DATA_DIR: folder,
     DEPOSIT_SPONSOR_SECRET_KEY_FILE: keyFile,
+    DEPLOYMENT_JSON: deploymentJson(Keypair.generate().publicKey.toBase58()),
     ...over,
   };
 };
@@ -300,6 +313,12 @@ describe("starting the sponsor", () => {
         configWith({ DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER: MAX_KEYS_PER_WALLET }),
       ),
     ).toBeDefined();
+  });
+
+  it("refuses a deployment that names no validator, and says so", () => {
+    expect(() =>
+      depositSponsorDeskFor(configWith({ DEPLOYMENT_JSON: deploymentJson(undefined) })),
+    ).toThrow(/DEPOSIT_SPONSOR_SECRET_KEY_FILE needs the deployment's validator/);
   });
 });
 

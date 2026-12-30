@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Keypair } from "@solana/web3.js";
+import { type Keypair, PublicKey } from "@solana/web3.js";
 import { type Config, isMainnet } from "../config/config.js";
 import { servesAccountDesk } from "../config/role.js";
 import { MAX_KEYS_PER_WALLET } from "../quests/deposit-checker.js";
 import { connectionTo } from "../rollup/connections.js";
 import { DepositSponsorDesk, solanaSponsorChain } from "../rollup/deposit-sponsor.js";
-import { secretKey } from "../rollup/settings.js";
+import { loadDeployment, secretKey } from "../rollup/settings.js";
 import { FileSponsorLedger } from "../rollup/sponsor-ledger.js";
 
 const KEY_SETTING = "DEPOSIT_SPONSOR_SECRET_KEY_FILE";
@@ -30,7 +30,8 @@ export const depositSponsorKey = (config: Config): Keypair | null => {
 /**
  * The deposit sponsor's desk, or undefined while it is off (no key file) or this process does not
  * serve the account desk. The USDC it handles is Solana mainnet's, so it refuses to start on any
- * other network, and it reads and simulates through SOLANA_RPC_URL.
+ * other network, and it reads, simulates and sends through SOLANA_RPC_URL. It delegates each
+ * depositing wallet's own balance to the deployment's validator, so it refuses to start without one.
  */
 export const depositSponsorDeskFor = (config: Config): DepositSponsorDesk | undefined => {
   if (!servesAccountDesk(config.SIM_ROLE)) return undefined;
@@ -45,8 +46,15 @@ export const depositSponsorDeskFor = (config: Config): DepositSponsorDesk | unde
       `DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER is ${config.DEPOSIT_SPONSOR_MAX_KEYS_PER_OWNER}, but the first deposit quest follows at most ${MAX_KEYS_PER_WALLET} keys of a wallet. Lower it to ${MAX_KEYS_PER_WALLET} or less.`,
     );
   }
+  const { validator } = loadDeployment(config);
+  if (!validator) {
+    throw new Error(
+      `${KEY_SETTING} needs the deployment's validator, to delegate each depositing wallet's own balance to the exchange's rollup`,
+    );
+  }
   return new DepositSponsorDesk({
     key,
+    validator: new PublicKey(validator),
     limits: {
       feeAtoms: BigInt(config.DEPOSIT_SPONSOR_FEE_ATOMS),
       rentFeeAtoms: BigInt(config.DEPOSIT_SPONSOR_RENT_FEE_ATOMS),

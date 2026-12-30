@@ -1,3 +1,4 @@
+import type { RollupBalanceAccounts } from "@noirwire/orderbook";
 import {
   ComputeBudgetProgram,
   Keypair,
@@ -11,6 +12,7 @@ import { MemorySponsorLedger } from "../src/rollup/sponsor-ledger.js";
 import {
   DepositSponsorDesk,
   type DepositSponsorLimits,
+  type RollupBalance,
   type SponsorChain,
   USDC_MINT,
   usdcAccountOf,
@@ -32,6 +34,8 @@ export const PRICE = 50_000;
 export const MAX_PRIORITY_LAMPORTS = (MAX_UNITS * PRICE) / 1_000_000;
 export const DEPOSIT_ATOMS = 25_000_000n;
 const BLOCKHASH = Keypair.generate().publicKey.toBase58();
+/** The validator of the exchange's rollup, which the desk delegates a depositing wallet's own balance to. */
+export const VALIDATOR = Keypair.generate().publicKey;
 
 export const createIdempotent = (
   payer: PublicKey,
@@ -213,6 +217,15 @@ export class FakeSponsorChain implements SponsorChain {
   existing = new Set<string>();
   balance: bigint | null = 0n;
   down = false;
+  /** The validator every wallet's own balance is delegated to, unless `rollupBalances` says otherwise. */
+  validator: PublicKey | null = null;
+  /** A wallet's own balance in the rollup, by the wallet's address, where it is not delegated to `validator`. */
+  rollupBalances = new Map<string, RollupBalance>();
+  /** The wallets whose own balance was read. */
+  balancesRead: string[] = [];
+  /** The balances the sponsor made: the step, what it was made for, and who paid and signed. */
+  made: { step: "create" | "delegate"; accounts: RollupBalanceAccounts; payer: PublicKey }[] = [];
+  makingFails = false;
 
   async simulate(transaction: VersionedTransaction) {
     if (this.down) throw new Error("the endpoint is down");
@@ -230,6 +243,21 @@ export class FakeSponsorChain implements SponsorChain {
   async tokenBalance() {
     return this.balance;
   }
+  async rollupBalanceOf(owner: PublicKey): Promise<RollupBalance> {
+    if (this.down) throw new Error("the endpoint is down");
+    this.balancesRead.push(owner.toBase58());
+    return (
+      this.rollupBalances.get(owner.toBase58()) ?? { exists: true, delegatedTo: this.validator }
+    );
+  }
+  async makeRollupBalance(
+    step: "create" | "delegate",
+    accounts: RollupBalanceAccounts,
+    payer: Keypair,
+  ) {
+    if (this.makingFails) throw new Error("the transaction was not confirmed in time");
+    this.made.push({ step, accounts, payer: payer.publicKey });
+  }
 }
 
 export interface DeskExtras {
@@ -242,6 +270,19 @@ export interface DeskExtras {
 /** How the sponsor's record names the rig's deposit key: by its USDC account. */
 export const keyAccountOf = (rig: Rig): string => usdcAccountOf(rig.key.publicKey).toBase58();
 
+/** The limits a test desk runs with, unless the test sets its own. */
+export const LIMITS: DepositSponsorLimits = {
+  feeAtoms: FEE_ATOMS,
+  rentFeeAtoms: RENT_FEE_ATOMS,
+  minAtoms: MIN_ATOMS,
+  maxComputeUnits: MAX_UNITS,
+  maxPriorityLamports: MAX_PRIORITY_LAMPORTS,
+  minSponsorLamports: 50_000_000n,
+  hourlyLamports: 20_000_000n,
+  maxReturns: 3,
+  maxKeysPerOwner: 2,
+};
+
 export const deskFor = (
   rig: Rig,
   chain = new FakeSponsorChain(),
@@ -249,24 +290,15 @@ export const deskFor = (
 ) => {
   const ledger = new MemorySponsorLedger();
   chain.sponsorAccount = usdcAccountOf(rig.sponsor.publicKey);
+  chain.validator = VALIDATOR;
   if (bound) ledger.seed(keyAccountOf(rig), rig.owner.publicKey.toBase58());
   return {
     chain,
     ledger,
     desk: new DepositSponsorDesk({
       key: rig.sponsor,
-      limits: {
-        feeAtoms: FEE_ATOMS,
-        rentFeeAtoms: RENT_FEE_ATOMS,
-        minAtoms: MIN_ATOMS,
-        maxComputeUnits: MAX_UNITS,
-        maxPriorityLamports: MAX_PRIORITY_LAMPORTS,
-        minSponsorLamports: 50_000_000n,
-        hourlyLamports: 20_000_000n,
-        maxReturns: 3,
-        maxKeysPerOwner: 2,
-        ...limits,
-      },
+      validator: VALIDATOR,
+      limits: { ...LIMITS, ...limits },
       chain,
       ledger,
       ...(nowMs ? { nowMs } : {}),

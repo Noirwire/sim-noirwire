@@ -1,4 +1,12 @@
 import {
+  type RollupBalanceAccounts,
+  type RollupBalanceStep,
+  rollupBalanceStep,
+  rollupBalanceTransaction,
+  sendAndConfirm,
+} from "@noirwire/orderbook";
+import {
+  type AccountInfo,
   type AccountMeta,
   type Connection,
   type Keypair,
@@ -36,6 +44,25 @@ const RESERVATION_MS = 120_000;
 const BUDGET_WINDOW_MS = PROMISE_WINDOW_MS;
 const LOW_ON_SOL = "deposits cannot be sponsored right now: the sponsor is low on SOL";
 const TOKEN_ACCOUNT_AMOUNT_AT = 64;
+const EPHEMERAL_TOKEN_PROGRAM = new PublicKey("SPLxh1LVZzEkX99H6rqYizhytLWPZVV296zyYDPagv2");
+const DELEGATION_PROGRAM = new PublicKey("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
+/** Where a delegation record names the validator the account is delegated to. */
+const DELEGATED_VALIDATOR_AT = 8;
+/** The rent of the delegation record (96 bytes) and metadata (125 bytes) a delegation makes, which only an undelegation gives back. */
+const DELEGATION_RENT_LAMPORTS = 1_228_275n;
+/** The rent of a wallet's own balance in the rollup (72 bytes). */
+const BALANCE_RENT_LAMPORTS = 515_000n;
+/**
+ * The worst making a wallet's balance show in the rollup can cost the sponsor, by step: the base
+ * fee of its one signature and the delegation's rent, and on `create` the balance's rent and that of
+ * the wallet's USDC account, which the transaction also makes should it be gone.
+ */
+const MAKING_LAMPORTS: Record<RollupBalanceStep, bigint> = {
+  wait: 0n,
+  delegate: BASE_FEE_LAMPORTS + DELEGATION_RENT_LAMPORTS,
+  create:
+    BASE_FEE_LAMPORTS + DELEGATION_RENT_LAMPORTS + BALANCE_RENT_LAMPORTS + ACCOUNT_RENT_LAMPORTS,
+};
 
 /** The ATA of `wallet` for USDC. */
 export const usdcAccountOf = (wallet: PublicKey): PublicKey =>
@@ -43,6 +70,35 @@ export const usdcAccountOf = (wallet: PublicKey): PublicKey =>
     [wallet.toBuffer(), TOKEN_PROGRAM.toBuffer(), USDC_MINT.toBuffer()],
     ASSOCIATED_TOKEN_PROGRAM,
   )[0];
+
+/** The wallet's own USDC balance on Solana, which the rollup shows as its token account once delegated. */
+const rollupBalanceAccountOf = (wallet: PublicKey): PublicKey =>
+  PublicKey.findProgramAddressSync(
+    [wallet.toBuffer(), USDC_MINT.toBuffer()],
+    EPHEMERAL_TOKEN_PROGRAM,
+  )[0];
+
+const delegationRecordOf = (account: PublicKey): PublicKey =>
+  PublicKey.findProgramAddressSync(
+    [Buffer.from("delegation"), account.toBuffer()],
+    DELEGATION_PROGRAM,
+  )[0];
+
+/** The validator a delegation record names, or null while the account is not delegated. */
+const delegatedTo = (record: AccountInfo<Buffer> | null): PublicKey | null =>
+  record && record.owner.equals(DELEGATION_PROGRAM) && record.lamports !== 0
+    ? new PublicKey(record.data.subarray(DELEGATED_VALIDATOR_AT, DELEGATED_VALIDATOR_AT + 32))
+    : null;
+
+/**
+ * A wallet's own USDC balance in the rollup, as Solana holds it. The exchange pays a seat out only
+ * into this balance, and only while it is delegated to the exchange's rollup.
+ */
+export interface RollupBalance {
+  exists: boolean;
+  /** The validator it is delegated to, or null while it is delegated to none. */
+  delegatedTo: PublicKey | null;
+}
 
 export interface DepositSponsorLimits {
   /** The fee the wallet pays the sponsor, in USDC atoms. */
@@ -72,6 +128,17 @@ export interface SponsorChain {
   accountExists(account: PublicKey): Promise<boolean>;
   /** The USDC atoms a token account holds, or null when it does not exist. */
   tokenBalance(account: PublicKey): Promise<bigint | null>;
+  rollupBalanceOf(wallet: PublicKey): Promise<RollupBalance>;
+  /**
+   * Sends the client's transaction that makes the wallet's balance show in the rollup, `payer`
+   * paying and signing alone, and waits until it is confirmed. The one transaction the sponsor
+   * sends itself.
+   */
+  makeRollupBalance(
+    step: Exclude<RollupBalanceStep, "wait">,
+    accounts: RollupBalanceAccounts,
+    payer: Keypair,
+  ): Promise<void>;
 }
 
 export const solanaSponsorChain = (connection: Connection): SponsorChain => ({
@@ -89,6 +156,17 @@ export const solanaSponsorChain = (connection: Connection): SponsorChain => ({
     const info = await connection.getAccountInfo(account, "confirmed");
     if (info === null || !info.owner.equals(TOKEN_PROGRAM)) return null;
     return Buffer.from(info.data).readBigUInt64LE(TOKEN_ACCOUNT_AMOUNT_AT);
+  },
+  rollupBalanceOf: async (wallet) => {
+    const balance = rollupBalanceAccountOf(wallet);
+    const [onSolana, record] = await connection.getMultipleAccountsInfo(
+      [balance, delegationRecordOf(balance)],
+      "confirmed",
+    );
+    return { exists: Boolean(onSolana), delegatedTo: delegatedTo(record ?? null) };
+  },
+  makeRollupBalance: async (step, accounts, payer) => {
+    await sendAndConfirm(connection, rollupBalanceTransaction(step, accounts).instructions, payer);
   },
 });
 
@@ -420,6 +498,8 @@ const signedOnlyBySigner = (found: Parsed): boolean => {
 
 interface DepositSponsorOptions {
   key: Keypair;
+  /** The validator of the exchange's rollup, which a depositing wallet's own balance must be delegated to. */
+  validator: PublicKey;
   limits: DepositSponsorLimits;
   chain: SponsorChain;
   ledger: SponsorLedger;
@@ -430,7 +510,15 @@ interface DepositSponsorOptions {
  * Co-signs, as fee payer, a deposit transaction a wallet (or, on a return, a deposit key) has
  * already signed, and hands it back: it never sends one. It refuses anything that is not exactly
  * the shape `layoutOf` describes, checks the signer's signature, simulates on mainnet, and signs
- * last. The sponsor's key is used for nothing else.
+ * last.
+ *
+ * The exchange pays a seat out only into its wallet's own balance in the rollup, which anyone may
+ * create and delegate to a validator nobody runs, and which then can never be paid. So before it
+ * signs a deposit the sponsor reads that balance: it refuses the deposit when the balance is
+ * delegated to another validator, and when the balance is missing or delegated to none it sends
+ * the client's transaction that makes it and delegates it to the exchange's rollup, paying and
+ * signing alone, and waits until it is confirmed. That transaction is the only one it sends, and
+ * the only use of its key besides co-signing.
  */
 export class DepositSponsorDesk {
   private readonly sponsor: PublicKey;
@@ -514,7 +602,17 @@ export class DepositSponsorDesk {
     return this.exclusive(async () => {
       const recheck = this.bindingProblem(kind, signer, layout.destination, keyAccount);
       if (recheck) return bad(recheck);
-      const lamports = this.worstCase(layout);
+      let making: RollupBalanceStep = "wait";
+      if (kind === "fund") {
+        try {
+          const step = await this.rollupBalanceStepOf(signer);
+          if (typeof step === "object") return bad(step.reason);
+          making = step;
+        } catch {
+          return unavailable("Solana did not answer, try again");
+        }
+      }
+      const lamports = this.worstCase(layout) + MAKING_LAMPORTS[making];
       const unaffordable = this.affordabilityProblem(lamports);
       if (unaffordable) return unavailable(unaffordable);
       try {
@@ -526,6 +624,24 @@ export class DepositSponsorDesk {
         });
       } catch {
         return unavailable("the sponsor could not write the deposit down, try again");
+      }
+      if (making !== "wait") {
+        try {
+          await this.options.chain.makeRollupBalance(
+            making,
+            {
+              payer: this.sponsor,
+              owner: signer,
+              mint: USDC_MINT,
+              validator: this.options.validator,
+            },
+            this.options.key,
+          );
+        } catch {
+          return unavailable(
+            "the wallet's own balance in the rollup could not be made, so the deposit was not signed: try again",
+          );
+        }
       }
 
       found.transaction.sign([this.options.key]);
@@ -581,6 +697,24 @@ export class DepositSponsorDesk {
       return "the sponsor has already signed as many returns for this key as it allows";
     }
     return null;
+  }
+
+  /**
+   * What the wallet's own balance in the rollup needs before a deposit into its seat is signed:
+   * nothing while it is delegated to the exchange's rollup, else to be made or delegated. A
+   * balance delegated to another validator is a refusal, since the seat could then never be paid.
+   */
+  private async rollupBalanceStepOf(
+    wallet: PublicKey,
+  ): Promise<RollupBalanceStep | { reason: string }> {
+    const { validator } = this.options;
+    const { exists, delegatedTo } = await this.options.chain.rollupBalanceOf(wallet);
+    if (delegatedTo && !delegatedTo.equals(validator)) {
+      return refuse(
+        `the wallet's own USDC balance in the rollup is delegated to ${delegatedTo.toBase58()}, not to the exchange's validator ${validator.toBase58()}, so the exchange could never pay this wallet's seat out: no deposit is sponsored for it`,
+      );
+    }
+    return rollupBalanceStep(exists, delegatedTo, validator);
   }
 
   /** Why the sponsor cannot pay right now, or null. The read is cached briefly; a failed read is not cached. */
